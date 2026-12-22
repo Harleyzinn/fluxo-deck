@@ -14,6 +14,9 @@ chrono = { version = "0.4.46", features = ["clock"] }
 chrono-tz = "0.10.4"
 directories = "6.0.0"
 notify-rust = { version = "4.19.1", default-features = false }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+sha2 = "0.11.3"
+semver = "1.0.28"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
@@ -34,3 +37,4 @@ lto = "fat"
 codegen-units = 1
 # no panic=abort: a panicking training worker must not take the UI down
 strip = true
+

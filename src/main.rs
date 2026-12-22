@@ -6,6 +6,7 @@ mod store;
 mod sysmon;
 mod tabs;
 mod theme;
+mod update;
 
 use eframe::egui;
 
