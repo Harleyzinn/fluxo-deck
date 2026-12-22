@@ -1,0 +1,221 @@
+//! "Mídia" tab: now playing (SMTC), transport, seek bar, greyscale artwork, master volume.
+
+use super::Cx;
+use crate::media::{MediaSnap, MediaWorker, Track, seek_target};
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Color32, ColorImage, Rect, RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui, vec2};
+
+pub struct MediaState {
+    worker: MediaWorker,
+    tex: Option<(u64, TextureHandle)>,
+    vol: f32,
+    vol_drag: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Glyph {
+    Prev,
+    Play,
+    Pause,
+    Next,
+}
+
+impl MediaState {
+    pub fn new(ctx: &egui::Context) -> Self {
+        Self { worker: MediaWorker::start(ctx.clone()), tex: None, vol: 0.0, vol_drag: false }
+    }
+
+    pub fn set_level(&self, v: u8) {
+        self.worker.set_level(v);
+    }
+
+    fn texture(&mut self, ui: &Ui, snap: &MediaSnap) -> Option<egui::TextureId> {
+        let t = snap.thumb.as_ref()?;
+        if self.tex.as_ref().is_none_or(|(id, _)| *id != t.id) {
+            let img = ColorImage::from_gray(t.size, &t.gray);
+            self.tex = Some((t.id, ui.ctx().load_texture("media_thumb", img, TextureOptions::LINEAR)));
+        }
+        self.tex.as_ref().map(|(_, h)| h.id())
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, cx: &Cx) {
+        let p = cx.pal;
+        let snap = self.worker.latest();
+        if !snap.ready {
+            theme::card(ui, &p, |ui| ui.label(RichText::new("Carregando...").color(p.muted)));
+            return;
+        }
+        let tex = self.texture(ui, &snap);
+        theme::titled_card(ui, &p, "Tocando agora", |ui| {
+            if let Some(e) = &snap.error {
+                theme::caption(ui, &p, format!("Indisponível: {e}"));
+            }
+            match &snap.track {
+                None => {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| ui.label(RichText::new("Nada tocando").size(20.0).color(p.muted)));
+                    ui.add_space(24.0);
+                }
+                Some(t) => {
+                    ui.horizontal(|ui| {
+                        art(ui, &p, tex, 150.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&t.title).size(24.0).strong());
+                            ui.label(RichText::new(&t.artist).size(16.0).color(p.text));
+                            if !t.album.is_empty() {
+                                theme::caption(ui, &p, &t.album);
+                            }
+                            if !t.app.is_empty() {
+                                theme::caption(ui, &p, format!("via {}", t.app));
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    self.progress(ui, &p, t);
+                    ui.add_space(4.0);
+                    self.transport(ui, &p, t);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        theme::titled_card(ui, &p, "Volume", |ui| match snap.volume {
+            None => theme::caption(ui, &p, "Sem dispositivo de áudio."),
+            Some((v, muted)) => {
+                let mut x = if self.vol_drag { self.vol } else { v * 100.0 };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 170.0).max(120.0);
+                    let r = ui.add(egui::Slider::new(&mut x, 0.0..=100.0).show_value(false));
+                    self.vol_drag = r.is_pointer_button_down_on();
+                    if r.changed() {
+                        self.worker.set_volume(x / 100.0);
+                    }
+                    ui.label(theme::big(format!("{x:.0}%"), 16.0, p.text));
+                    if ui.selectable_label(muted, "Mudo").clicked() {
+                        self.worker.set_mute(!muted);
+                    }
+                });
+                self.vol = x;
+            }
+        });
+        // the worker repaints at ~1 Hz while this tab is visible; the bar advances by extrapolation
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    fn progress(&self, ui: &mut Ui, p: &Palette, t: &Track) {
+        let pos = t.position();
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::click());
+        let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 6.0));
+        ui.painter().rect_filled(bar, 3, p.bg);
+        if t.dur_ms > 0 {
+            let f = (pos as f32 / t.dur_ms as f32).clamp(0.0, 1.0);
+            ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * f, 6.0)), 3, p.text);
+            if resp.clicked()
+                && let Some(c) = resp.interact_pointer_pos()
+            {
+                self.worker.seek(seek_target((c.x - rect.left()) / rect.width(), t.dur_ms));
+            }
+        }
+        ui.horizontal(|ui| {
+            theme::caption(ui, p, theme::fmt_clock(pos / 1000));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if t.dur_ms > 0 {
+                    theme::caption(ui, p, theme::fmt_clock(t.dur_ms / 1000));
+                }
+            });
+        });
+    }
+
+    fn transport(&self, ui: &mut Ui, p: &Palette, t: &Track) {
+        ui.horizontal(|ui| {
+            ui.add_space(((ui.available_width() - 3.0 * 44.0 - 2.0 * ui.spacing().item_spacing.x) / 2.0).max(0.0));
+            if glyph_button(ui, p, Glyph::Prev).clicked() {
+                self.worker.prev();
+            }
+            if glyph_button(ui, p, if t.playing { Glyph::Pause } else { Glyph::Play }).clicked() {
+                self.worker.play_pause();
+            }
+            if glyph_button(ui, p, Glyph::Next).clicked() {
+                self.worker.next();
+            }
+        });
+    }
+
+    /// Compact Home card (~1 grid cell).
+    #[allow(dead_code)] // wired into Home by the integrator
+    pub fn home_card(&mut self, ui: &mut Ui, cx: &Cx) {
+        let p = cx.pal;
+        let snap = self.worker.latest();
+        theme::titled_card(ui, &p, "Mídia", |ui| match &snap.track {
+            None => {
+                ui.label(RichText::new("Nada tocando").color(p.muted));
+            }
+            Some(t) => {
+                ui.label(RichText::new(&t.title).strong());
+                theme::caption(ui, &p, &t.artist);
+                let f = if t.dur_ms > 0 { t.position() as f32 / t.dur_ms as f32 } else { 0.0 };
+                theme::hbar(ui, &p, f, p.text, 4.0);
+                ui.horizontal(|ui| {
+                    let (a, b) = (glyph_button(ui, &p, Glyph::Prev), glyph_button(ui, &p, Glyph::Next));
+                    if a.clicked() {
+                        self.worker.prev();
+                    }
+                    if b.clicked() {
+                        self.worker.next();
+                    }
+                });
+            }
+        });
+    }
+}
+
+/// Greyscale artwork or an empty frame with a play mark.
+fn art(ui: &mut Ui, p: &Palette, tex: Option<egui::TextureId>, side: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    match tex {
+        Some(id) => {
+            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter().image(id, rect, uv, Color32::WHITE);
+        }
+        None => {
+            ui.painter().rect_stroke(rect, 8, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            theme::draw_icon(ui.painter(), rect.center(), side * 0.2, theme::Icon::Play, p.border);
+        }
+    }
+}
+
+fn glyph_button(ui: &mut Ui, p: &Palette, g: Glyph) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 36.0), Sense::click());
+    let bg = if resp.hovered() { p.border } else { p.panel };
+    ui.painter().rect_filled(rect, 8, bg);
+    ui.painter().rect_stroke(rect, 8, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    let (c, r) = (rect.center(), 7.0);
+    let col = p.text;
+    let tri = |x0: f32, dir: f32| {
+        Shape::convex_polygon(
+            vec![c + vec2(x0 * r, -r), c + vec2(x0 * r + dir * 1.4 * r, 0.0), c + vec2(x0 * r, r)],
+            col,
+            Stroke::NONE,
+        )
+    };
+    let painter = ui.painter();
+    match g {
+        Glyph::Play => {
+            painter.add(tri(-0.6, 1.0));
+        }
+        Glyph::Pause => {
+            for x in [-0.9, 0.2] {
+                painter.rect_filled(Rect::from_min_size(c + vec2(x * r, -r), vec2(0.7 * r, 2.0 * r)), 1, col);
+            }
+        }
+        Glyph::Next => {
+            painter.add(tri(-1.1, 1.0));
+            painter.rect_filled(Rect::from_min_size(c + vec2(0.5 * r, -r), vec2(0.4 * r, 2.0 * r)), 0, col);
+        }
+        Glyph::Prev => {
+            painter.add(tri(1.1, -1.0));
+            painter.rect_filled(Rect::from_min_size(c + vec2(-0.9 * r, -r), vec2(0.4 * r, 2.0 * r)), 0, col);
+        }
+    }
+    resp
+}
+
