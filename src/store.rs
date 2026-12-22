@@ -120,6 +120,8 @@ pub struct Settings {
     pub last_tab: usize,
     /// native Windows toast when a timer/pomodoro finishes
     pub notify_windows: bool,
+    /// low-battery toast (20 % / 10 %) for mouse / headset
+    pub notify_battery: bool,
     pub nn: NnConfig,
 }
 
@@ -141,6 +143,7 @@ impl Default for Settings {
             window_size: None,
             last_tab: 0,
             notify_windows: true,
+            notify_battery: true,
             nn: NnConfig::default(),
         }
     }

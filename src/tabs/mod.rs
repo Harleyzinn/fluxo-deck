@@ -12,6 +12,7 @@ pub mod media;
 pub mod home;
 pub mod neural;
 pub mod notes;
+pub mod peripherals;
 pub mod settings;
 pub mod system;
 pub mod weather;
@@ -26,6 +27,7 @@ pub enum Tab {
     Notes,
     Media,
     Hardware,
+    Peripherals,
     Weather,
     Agenda,
     Disk,
@@ -34,7 +36,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 12] = [
+    pub const ALL: [Tab; 13] = [
         Tab::Home,
         Tab::System,
         Tab::Hardware,
@@ -43,6 +45,7 @@ impl Tab {
         Tab::Agenda,
         Tab::Disk,
         Tab::Tools,
+        Tab::Peripherals,
         Tab::Neural,
         Tab::Focus,
         Tab::Notes,
@@ -58,6 +61,7 @@ impl Tab {
             Tab::Notes => "Notas",
             Tab::Media => "Mídia",
             Tab::Hardware => "Hardware",
+            Tab::Peripherals => "Periféricos",
             Tab::Weather => "Clima",
             Tab::Agenda => "Agenda",
             Tab::Disk => "Disco",
@@ -75,6 +79,7 @@ impl Tab {
             Tab::Notes => Icon::Note,
             Tab::Media => Icon::Play,
             Tab::Hardware => Icon::Chip,
+            Tab::Peripherals => Icon::Mouse,
             Tab::Weather => Icon::Cloud,
             Tab::Agenda => Icon::Calendar,
             Tab::Disk => Icon::Disk,

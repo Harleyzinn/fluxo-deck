@@ -28,6 +28,7 @@ pub struct DeckApp {
     neural: NeuralState,
     media: MediaState,
     hw: HwSampler,
+    periph: crate::periph::PeriphSampler,
     weather: WeatherState,
     agenda: AgendaState,
     disk: tabs::disk::DiskState,
@@ -70,6 +71,7 @@ impl DeckApp {
             neural: NeuralState::new(&cc.egui_ctx, settings.nn.clone()),
             media: MediaState::new(&cc.egui_ctx),
             hw: HwSampler::start(cc.egui_ctx.clone()),
+            periph: crate::periph::PeriphSampler::start(cc.egui_ctx.clone()),
             disk,
             tools,
             settings_path: dir.join("settings.json"),
@@ -232,6 +234,8 @@ impl DeckApp {
         let home = u8::from(tab == Tab::Home);
         self.media.set_level(if minimized { 0 } else if own_media { 2 } else { home });
         self.hw.set_level(if minimized { 0 } else if own_hw { 2 } else { home });
+        self.periph.set_notify(self.settings.notify_battery);
+        self.periph.set_level(u8::from(!minimized && matches!(tab, Tab::Home | Tab::Peripherals)));
         if minimized {
             return;
         }
@@ -436,6 +440,13 @@ impl eframe::App for DeckApp {
                 Tab::Notes => self.notes.show(ui, &cx),
                 Tab::Media => self.media.show(ui, &cx),
                 Tab::Hardware => tabs::hardware::show(ui, &cx, &self.hw.latest()),
+                Tab::Peripherals => {
+                    let a = tabs::peripherals::show(ui, &cx, &self.periph.latest(), &mut self.settings.notify_battery);
+                    if a.refresh {
+                        self.periph.refresh();
+                    }
+                    ch.any |= a.changed;
+                }
                 Tab::Weather => self.weather.show(ui, &cx),
                 Tab::Agenda => self.agenda.show(ui, &cx),
                 Tab::Disk => self.disk.show(ui, &cx),
