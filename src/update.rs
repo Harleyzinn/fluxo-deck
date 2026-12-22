@@ -105,6 +105,24 @@ pub fn parse_release(json: &str) -> Result<Option<Release>, String> {
     }))
 }
 
+/// API-free fallback: `github.com/<repo>/releases/latest` redirects to `.../releases/tag/<tag>`.
+/// Asset URLs follow the fixed naming scheme; size is learned from Content-Length at download time.
+pub fn release_from_location(loc: &str) -> Result<Release, String> {
+    let (_, tag) = loc.rsplit_once("/releases/tag/").ok_or("nenhuma versão publicada ainda")?;
+    let tag = tag.split(['?', '#', '/']).next().unwrap_or("");
+    let version = parse_version(tag).ok_or("tag de versão inválida")?;
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}");
+    Ok(Release {
+        tag: tag.to_string(),
+        version,
+        notes: format!("Notas da versão: https://github.com/{REPO}/releases/tag/{tag}"),
+        url: format!("{base}/{ASSET}"),
+        size: 0,
+        digest: None,
+        sha_url: Some(format!("{base}/{ASSET}.sha256")),
+    })
+}
+
 /// Every available hash must match; at least one must exist.
 pub fn hashes_ok(got: &str, expected: &[String]) -> bool {
     !expected.is_empty() && expected.iter().all(|e| e.eq_ignore_ascii_case(got))
@@ -237,6 +255,17 @@ impl Net {
         parse_release(&body)
     }
 
+    /// Same answer as the API without its 60/h limit: read the redirect of `releases/latest`.
+    fn latest_web(&self) -> Result<Release, String> {
+        let url = format!("https://github.com/{REPO}/releases/latest");
+        let resp = self.agent.get(&url).call().map_err(|e| format!("rede: {e}"))?;
+        let loc = resp.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("GitHub não informou a versão")?;
+        if !host_ok(loc, false) {
+            return Err(format!("endereço não permitido: {loc}"));
+        }
+        release_from_location(loc)
+    }
+
     fn text(&self, url: &str) -> Result<String, String> {
         let mut r = self.get(url, None)?;
         if r.status() != 200 {
@@ -254,7 +283,7 @@ impl Net {
         if expected.is_empty() {
             return Err("versão sem hash publicado: recusada".into());
         }
-        if !(MIN_SIZE..=MAX_SIZE).contains(&rel.size) {
+        if rel.size != 0 && !(MIN_SIZE..=MAX_SIZE).contains(&rel.size) {
             return Err(format!("tamanho suspeito: {} bytes", rel.size));
         }
         let res = self.fetch_file(rel, dest, &expected, &progress);
@@ -275,6 +304,13 @@ impl Net {
         if resp.status() != 200 {
             return Err(format!("download: HTTP {}", resp.status().as_u16()));
         }
+        let total = if rel.size > 0 {
+            rel.size
+        } else {
+            let len =
+                resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok());
+            len.filter(|n| (MIN_SIZE..=MAX_SIZE).contains(n)).ok_or("tamanho desconhecido ou suspeito")?
+        };
         let mut rd = resp.body_mut().as_reader();
         let mut f = std::fs::File::create(dest).map_err(|e| format!("não consegui criar {}: {e}", dest.display()))?;
         let (mut h, mut buf, mut done) = (Sha256::new(), vec![0u8; 64 * 1024], 0u64);
@@ -288,15 +324,15 @@ impl Net {
                 mz = n >= 2 && &buf[..2] == b"MZ";
             }
             done += n as u64;
-            if done > rel.size {
+            if done > total {
                 return Err("arquivo maior que o declarado".into());
             }
             f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
             h.update(&buf[..n]);
-            progress(done, rel.size);
+            progress(done, total);
         }
         f.sync_all().map_err(|e| e.to_string())?;
-        if done != rel.size || !mz {
+        if done != total || !mz {
             return Err("arquivo incompleto ou não é um executável".into());
         }
         let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -372,7 +408,12 @@ impl Updater {
         std::thread::spawn(move || {
             let (url, dev) = releases_url();
             let mut etag = lock(&sh).etag.clone();
-            let r = Net::new(dev).latest(&url, &mut etag);
+            let net = Net::new(dev);
+            let r = match net.latest(&url, &mut etag) {
+                // API refused (rate limit, outage): the web redirect has no such limit
+                Err(api) if !dev => net.latest_web().map(Some).map_err(|web| format!("{api}; alternativa: {web}")),
+                other => other,
+            };
             let mut s = lock(&sh);
             s.phase = Phase::Idle;
             s.last_check = Some(chrono::Local::now());
@@ -693,5 +734,34 @@ mod tests {
         assert!(err.contains("SHA-256"), "{err}");
         assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn web_fallback_builds_release_from_redirect() {
+        let r = release_from_location("https://github.com/Harleyzinn/fluxo-deck/releases/tag/v1.2.3").expect("release");
+        assert_eq!(r.tag, "v1.2.3");
+        assert_eq!(r.version, semver::Version::new(1, 2, 3));
+        assert!(r.url.ends_with("/releases/download/v1.2.3/fluxo-deck-x86_64-pc-windows-msvc.exe"));
+        assert!(r.sha_url.as_deref().is_some_and(|u| u.ends_with(".exe.sha256")));
+        assert_eq!((r.size, r.digest), (0, None));
+        assert!(host_ok(&r.url, false));
+        // no release yet: GitHub redirects to /releases
+        assert!(release_from_location("https://github.com/Harleyzinn/fluxo-deck/releases").is_err());
+        assert!(release_from_location("https://github.com/x/y/releases/tag/nao-e-versao").is_err());
+    }
+
+    /// Hits the real GitHub (no API): `cargo test real_github -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_github_web_fallback() {
+        let net = Net::new(false);
+        let rel = net.latest_web().expect("latest_web");
+        assert!(rel.version >= semver::Version::new(0, 1, 0), "{rel:?}");
+        let sha = parse_sha_file(&net.text(rel.sha_url.as_deref().expect("sha url")).expect("sha text")).expect("hash");
+        assert_eq!(sha.len(), 64);
+        let dest = std::env::temp_dir().join("fluxo-deck-web-fallback-test.exe");
+        net.download(&rel, &dest, |_, _| {}).expect("download");
+        assert!(std::fs::metadata(&dest).expect("meta").len() > MIN_SIZE);
+        let _ = std::fs::remove_file(&dest);
     }
 }
