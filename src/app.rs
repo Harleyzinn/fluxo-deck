@@ -3,6 +3,8 @@
 use crate::store::{self, Settings};
 use crate::sysmon::{Sampler, SysSnapshot};
 use crate::tabs::{self, Cx, Tab, focus::FocusState, neural::NeuralState, notes::NotesState};
+use crate::hw::HwSampler;
+use crate::tabs::media::MediaState;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, ViewportCommand, vec2};
 use std::path::PathBuf;
@@ -21,6 +23,8 @@ pub struct DeckApp {
     focus: FocusState,
     notes: NotesState,
     neural: NeuralState,
+    media: MediaState,
+    hw: HwSampler,
     settings_path: PathBuf,
     settings_dirty_at: Option<Instant>,
     status: Option<(String, Instant, bool)>,
@@ -47,6 +51,8 @@ impl DeckApp {
             focus: FocusState::default(),
             notes,
             neural: NeuralState::new(&cc.egui_ctx, settings.nn.clone()),
+            media: MediaState::new(&cc.egui_ctx),
+            hw: HwSampler::start(cc.egui_ctx.clone()),
             settings_path: dir.join("settings.json"),
             settings_dirty_at: None,
             status,
@@ -202,6 +208,11 @@ impl DeckApp {
         let tab = self.tab;
         let stats_visible = tab == Tab::System;
         self.sampler.set_level(if minimized { 0 } else { match tab { Tab::Home => 1, Tab::System => 2, _ => 0 } });
+        // media / hardware samplers: 0 hidden, 1 Home card, 2 own tab (they request their own ~1 Hz repaints)
+        let (own_media, own_hw) = (tab == Tab::Media, tab == Tab::Hardware);
+        let home = u8::from(tab == Tab::Home);
+        self.media.set_level(if minimized { 0 } else if own_media { 2 } else { home });
+        self.hw.set_level(if minimized { 0 } else if own_hw { 2 } else { home });
         if minimized {
             return;
         }
@@ -389,6 +400,8 @@ impl eframe::App for DeckApp {
                     ch.any |= dirty;
                 }
                 Tab::Notes => self.notes.show(ui, &cx),
+                Tab::Media => self.media.show(ui, &cx),
+                Tab::Hardware => tabs::hardware::show(ui, &cx, &self.hw.latest()),
                 Tab::Settings => {
                     ch = tabs::settings::show(ui, &cx, &mut self.settings, &mut self.scale_draft, &self.data_dir);
                 }

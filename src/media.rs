@@ -1,0 +1,288 @@
+//! Now-playing (Windows SMTC) and master volume (Core Audio) on one worker thread.
+//! The thread blocks on a command channel: ~1 Hz poll while a consumer is visible, fully blocked otherwise.
+
+use eframe::egui;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows::Storage::Streams::DataReader;
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+
+const MAX_THUMB_BYTES: u32 = 8 << 20;
+const FILETIME_UNIX_SECS: u64 = 11_644_473_600; // 1601 -> 1970
+
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub app: String,
+    pub playing: bool,
+    pub pos_ms: u64,
+    pub dur_ms: u64,
+    pub at: Instant,
+}
+
+impl Track {
+    /// Playback position now, extrapolated from the last poll.
+    pub fn position(&self) -> u64 {
+        extrapolate(self.pos_ms, self.dur_ms, self.playing, self.at.elapsed().as_millis() as u64)
+    }
+}
+
+/// Position after `since_ms` of wall time: advances only while playing, never past the end.
+pub fn extrapolate(pos_ms: u64, dur_ms: u64, playing: bool, since_ms: u64) -> u64 {
+    let p = if playing { pos_ms.saturating_add(since_ms) } else { pos_ms };
+    if dur_ms > 0 { p.min(dur_ms) } else { p }
+}
+
+/// Seek target for a click at `frac` (0..1) of the bar.
+pub fn seek_target(frac: f32, dur_ms: u64) -> u64 {
+    (f64::from(frac.clamp(0.0, 1.0)) * dur_ms as f64) as u64
+}
+
+#[derive(Debug)]
+pub struct Thumb {
+    pub id: u64,
+    pub size: [usize; 2],
+    pub gray: Vec<u8>,
+}
+
+#[derive(Default, Debug)]
+pub struct MediaSnap {
+    pub ready: bool,
+    pub track: Option<Track>,
+    pub thumb: Option<Arc<Thumb>>,
+    /// (scalar 0..1, muted); None when no audio endpoint is available.
+    pub volume: Option<(f32, bool)>,
+    pub error: Option<String>,
+}
+
+enum Cmd {
+    Wake,
+    PlayPause,
+    Next,
+    Prev,
+    Seek(u64),
+    Volume(f32),
+    Mute(bool),
+}
+
+pub struct MediaWorker {
+    shared: Arc<Mutex<Arc<MediaSnap>>>,
+    tx: Sender<Cmd>,
+    level: Arc<AtomicU8>,
+}
+
+impl MediaWorker {
+    pub fn start(ctx: egui::Context) -> Self {
+        let shared = Arc::new(Mutex::new(Arc::new(MediaSnap::default())));
+        let (tx, rx) = mpsc::channel();
+        let level = Arc::new(AtomicU8::new(0));
+        let (s, l) = (shared.clone(), level.clone());
+        if let Err(e) = std::thread::Builder::new().name("media".into()).spawn(move || run(&ctx, &s, &rx, &l)) {
+            *shared.lock().unwrap_or_else(|p| p.into_inner()) =
+                Arc::new(MediaSnap { ready: true, error: Some(format!("thread: {e}")), ..MediaSnap::default() });
+        }
+        Self { shared, tx, level }
+    }
+
+    pub fn latest(&self) -> Arc<MediaSnap> {
+        self.shared.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// 0 = nothing visible (worker blocks), 1 = Home card, 2 = Media tab.
+    pub fn set_level(&self, v: u8) {
+        if self.level.swap(v, Ordering::Relaxed) != v {
+            let _ = self.tx.send(Cmd::Wake);
+        }
+    }
+
+    pub fn play_pause(&self) {
+        let _ = self.tx.send(Cmd::PlayPause);
+    }
+    pub fn next(&self) {
+        let _ = self.tx.send(Cmd::Next);
+    }
+    pub fn prev(&self) {
+        let _ = self.tx.send(Cmd::Prev);
+    }
+    pub fn seek(&self, ms: u64) {
+        let _ = self.tx.send(Cmd::Seek(ms));
+    }
+    pub fn set_volume(&self, v: f32) {
+        let _ = self.tx.send(Cmd::Volume(v));
+    }
+    pub fn set_mute(&self, m: bool) {
+        let _ = self.tx.send(Cmd::Mute(m));
+    }
+}
+
+fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
+    // SAFETY: COM was initialised on this thread by RoInitialize.
+    unsafe {
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+    }
+}
+
+fn read_volume() -> Option<(f32, bool)> {
+    let v = endpoint().ok()?;
+    // SAFETY: valid interface.
+    unsafe { Some((v.GetMasterVolumeLevelScalar().ok()?, v.GetMute().ok()?.as_bool())) }
+}
+
+fn exec(mgr: Option<&Manager>, cmd: Cmd) -> windows::core::Result<()> {
+    let session = || mgr.and_then(|m| m.GetCurrentSession().ok());
+    match cmd {
+        Cmd::Wake => {}
+        Cmd::PlayPause => {
+            if let Some(s) = session() {
+                s.TryTogglePlayPauseAsync()?.join()?;
+            }
+        }
+        Cmd::Next => {
+            if let Some(s) = session() {
+                s.TrySkipNextAsync()?.join()?;
+            }
+        }
+        Cmd::Prev => {
+            if let Some(s) = session() {
+                s.TrySkipPreviousAsync()?.join()?;
+            }
+        }
+        Cmd::Seek(ms) => {
+            if let Some(s) = session() {
+                s.TryChangePlaybackPositionAsync(i64::try_from(ms).unwrap_or(0).saturating_mul(10_000))?.join()?;
+            }
+        }
+        // SAFETY: valid interface; null event context.
+        Cmd::Volume(v) => unsafe { endpoint()?.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null())? },
+        Cmd::Mute(m) => unsafe { endpoint()?.SetMute(m, std::ptr::null())? },
+    }
+    Ok(())
+}
+
+/// Greyscale thumbnail (<= 256 px) of the session's artwork. None when absent or undecodable.
+fn load_thumb(s: &Session, id: u64) -> Option<Thumb> {
+    let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+    let size = u32::try_from(stream.Size().ok()?).ok().filter(|n| (1..=MAX_THUMB_BYTES).contains(n))?;
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    reader.LoadAsync(size).ok()?.join().ok()?;
+    let mut buf = vec![0u8; size as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+    let g = image::load_from_memory(&buf).ok()?.thumbnail(256, 256).into_luma8();
+    Some(Thumb { id, size: [g.width() as usize, g.height() as usize], gray: g.into_raw() })
+}
+
+fn now_filetime_ticks() -> i64 {
+    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    ((d.as_secs() + FILETIME_UNIX_SECS) * 10_000_000 + u64::from(d.subsec_nanos()) / 100) as i64
+}
+
+fn read_track(s: &Session) -> windows::core::Result<Track> {
+    let props = s.TryGetMediaPropertiesAsync()?.join()?;
+    let playing = s.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing;
+    let tl = s.GetTimelineProperties()?;
+    let ms = |t: windows::Foundation::TimeSpan| u64::try_from(t.duration / 10_000).unwrap_or(0);
+    let (start, end) = (ms(tl.StartTime()?), ms(tl.EndTime()?));
+    let mut pos = ms(tl.Position()?).saturating_sub(start);
+    if playing {
+        // Position is a snapshot taken at LastUpdatedTime: add the time since then.
+        let lag = (now_filetime_ticks() - tl.LastUpdatedTime()?.universal_time) / 10_000;
+        pos = pos.saturating_add(u64::try_from(lag).unwrap_or(0).min(3_600_000));
+    }
+    let dur = end.saturating_sub(start);
+    let app = s.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+    Ok(Track {
+        title: props.Title()?.to_string_lossy(),
+        artist: props.Artist()?.to_string_lossy(),
+        album: props.AlbumTitle()?.to_string_lossy(),
+        app: app.trim_end_matches(".exe").to_string(),
+        playing,
+        pos_ms: extrapolate(pos, dur, false, 0),
+        dur_ms: dur,
+        at: Instant::now(),
+    })
+}
+
+fn run(ctx: &egui::Context, shared: &Mutex<Arc<MediaSnap>>, rx: &mpsc::Receiver<Cmd>, level: &AtomicU8) {
+    // SAFETY: once per thread; also initialises COM (MTA) for the audio calls.
+    let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    let mgr = Manager::RequestAsync().and_then(|o| o.join());
+    let mut error = init.err().map(|e| format!("WinRT: {e}")).or_else(|| mgr.as_ref().err().map(|e| format!("SMTC: {e}")));
+    let mgr = mgr.ok();
+    let (mut key, mut thumb, mut next_id) = (String::new(), None::<Arc<Thumb>>, 1u64);
+    let mut cmd = Cmd::Wake;
+    loop {
+        if !matches!(cmd, Cmd::Wake) {
+            if let Err(e) = exec(mgr.as_ref(), cmd) {
+                error = Some(format!("comando: {e}"));
+            }
+            std::thread::sleep(Duration::from_millis(150)); // let the player publish the new state
+        }
+        let track = mgr.as_ref().and_then(|m| m.GetCurrentSession().ok()).and_then(|s| {
+            let t = read_track(&s).ok()?;
+            let k = format!("{}\u{1}{}\u{1}{}", t.app, t.title, t.artist);
+            if k != key {
+                thumb = load_thumb(&s, next_id).map(Arc::new);
+                next_id += 1;
+                key = k;
+            }
+            Some(t)
+        });
+        if track.is_none() {
+            key.clear();
+            thumb = None;
+        }
+        let snap = MediaSnap { ready: true, thumb: thumb.clone(), track, volume: read_volume(), error: error.clone() };
+        *shared.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(snap);
+        if level.load(Ordering::Relaxed) > 0 {
+            ctx.request_repaint();
+        }
+        // hidden: block until a command / wake arrives; visible: poll again in 1 s
+        cmd = if level.load(Ordering::Relaxed) == 0 {
+            match rx.recv() {
+                Ok(c) => c,
+                Err(_) => return,
+            }
+        } else {
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => Cmd::Wake,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extrapolation() {
+        assert_eq!(extrapolate(1_000, 10_000, true, 2_500), 3_500);
+        assert_eq!(extrapolate(1_000, 10_000, false, 2_500), 1_000); // paused
+        assert_eq!(extrapolate(9_000, 10_000, true, 5_000), 10_000); // clamp to the end
+        assert_eq!(extrapolate(1_000, 0, true, 500), 1_500); // unknown duration: no clamp
+        assert_eq!(extrapolate(u64::MAX, 0, true, 5), u64::MAX);
+    }
+
+    #[test]
+    fn seek_mapping() {
+        assert_eq!(seek_target(0.5, 200_000), 100_000);
+        assert_eq!(seek_target(-1.0, 200_000), 0);
+        assert_eq!(seek_target(2.0, 200_000), 200_000);
+        assert_eq!(seek_target(f32::NAN, 200_000), 0);
+    }
+}

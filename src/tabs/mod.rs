@@ -5,6 +5,8 @@ use crate::theme::{Icon, Palette};
 use std::sync::Arc;
 
 pub mod focus;
+pub mod hardware;
+pub mod media;
 pub mod home;
 pub mod neural;
 pub mod notes;
@@ -18,11 +20,14 @@ pub enum Tab {
     Neural,
     Focus,
     Notes,
+    Media,
+    Hardware,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [Tab::Home, Tab::System, Tab::Neural, Tab::Focus, Tab::Notes, Tab::Settings];
+    pub const ALL: [Tab; 8] =
+        [Tab::Home, Tab::System, Tab::Neural, Tab::Focus, Tab::Notes, Tab::Media, Tab::Hardware, Tab::Settings];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -31,6 +36,8 @@ impl Tab {
             Tab::Neural => "Neural",
             Tab::Focus => "Foco",
             Tab::Notes => "Notas",
+            Tab::Media => "Mídia",
+            Tab::Hardware => "Hardware",
             Tab::Settings => "Config",
         }
     }
@@ -42,6 +49,8 @@ impl Tab {
             Tab::Neural => Icon::Neuron,
             Tab::Focus => Icon::Clock,
             Tab::Notes => Icon::Note,
+            Tab::Media => Icon::Play,
+            Tab::Hardware => Icon::Chip,
             Tab::Settings => Icon::Gear,
         }
     }
