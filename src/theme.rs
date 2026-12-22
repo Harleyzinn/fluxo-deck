@@ -234,6 +234,8 @@ pub enum Icon {
     Gear,
     Cloud,
     Calendar,
+    Disk,
+    Tools,
     Up,
     Down,
     Trash,
@@ -294,6 +296,15 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
             line(pt(-0.85, -0.2), pt(0.85, -0.2));
             line(pt(-0.4, -0.95), pt(-0.4, -0.5));
             line(pt(0.4, -0.95), pt(0.4, -0.5));
+        }
+        Icon::Disk => {
+            p.circle_stroke(c, r * 0.95, s);
+            p.circle_filled(c, r * 0.22, col);
+            line(pt(0.25, -0.1), pt(0.8, -0.55));
+        }
+        Icon::Tools => {
+            line(pt(-0.8, 0.8), pt(0.5, -0.5));
+            p.circle_stroke(pt(0.5, -0.5), r * 0.4, s);
         }
         Icon::Up => {
             p.add(Shape::convex_polygon(vec![pt(0.0, -0.6), pt(0.7, 0.5), pt(-0.7, 0.5)], col, Stroke::NONE));

@@ -4,12 +4,14 @@ mod agenda;
 mod app;
 mod hw;
 mod media;
+mod disk;
 mod nn;
 mod store;
 mod sysmon;
 mod tabs;
 mod theme;
 mod weather;
+mod tools;
 
 use eframe::egui;
 

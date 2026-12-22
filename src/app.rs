@@ -30,6 +30,8 @@ pub struct DeckApp {
     hw: HwSampler,
     weather: WeatherState,
     agenda: AgendaState,
+    disk: tabs::disk::DiskState,
+    tools: tabs::tools::ToolsState,
     settings_path: PathBuf,
     settings_dirty_at: Option<Instant>,
     status: Option<(String, Instant, bool)>,
@@ -48,6 +50,10 @@ impl DeckApp {
         let (agenda, w) = AgendaState::load(dir.join("agenda.json"), cc.egui_ctx.clone(), chrono::Local::now().date_naive());
         warnings.extend(w);
         settings.sanitize();
+        let (disk, w) = tabs::disk::DiskState::new();
+        warnings.extend(w);
+        let (tools, w) = tabs::tools::ToolsState::new(&cc.egui_ctx);
+        warnings.extend(w);
         theme::apply(&cc.egui_ctx, &settings);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sampler = Sampler::start(cc.egui_ctx.clone(), settings.refresh_ms);
@@ -64,6 +70,8 @@ impl DeckApp {
             neural: NeuralState::new(&cc.egui_ctx, settings.nn.clone()),
             media: MediaState::new(&cc.egui_ctx),
             hw: HwSampler::start(cc.egui_ctx.clone()),
+            disk,
+            tools,
             settings_path: dir.join("settings.json"),
             settings_dirty_at: None,
             status,
@@ -430,6 +438,8 @@ impl eframe::App for DeckApp {
                 Tab::Hardware => tabs::hardware::show(ui, &cx, &self.hw.latest()),
                 Tab::Weather => self.weather.show(ui, &cx),
                 Tab::Agenda => self.agenda.show(ui, &cx),
+                Tab::Disk => self.disk.show(ui, &cx),
+                Tab::Tools => self.tools.show(ui, &cx),
                 Tab::Settings => {
                     ch = tabs::settings::show(ui, &cx, &mut self.settings, &mut self.scale_draft, &self.data_dir);
                 }
@@ -481,6 +491,7 @@ impl eframe::App for DeckApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sampler.stop();
         self.neural.stop();
+        self.tools.stop();
         let _ = self.notes.flush(true);
         self.weather.stop();
         self.agenda.stop();

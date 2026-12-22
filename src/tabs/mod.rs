@@ -5,6 +5,7 @@ use crate::theme::{Icon, Palette};
 use std::sync::Arc;
 
 pub mod agenda;
+pub mod disk;
 pub mod focus;
 pub mod hardware;
 pub mod media;
@@ -14,6 +15,7 @@ pub mod notes;
 pub mod settings;
 pub mod system;
 pub mod weather;
+pub mod tools;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -26,17 +28,21 @@ pub enum Tab {
     Hardware,
     Weather,
     Agenda,
+    Disk,
+    Tools,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 10] = [
+    pub const ALL: [Tab; 12] = [
         Tab::Home,
         Tab::System,
         Tab::Hardware,
         Tab::Media,
         Tab::Weather,
         Tab::Agenda,
+        Tab::Disk,
+        Tab::Tools,
         Tab::Neural,
         Tab::Focus,
         Tab::Notes,
@@ -54,6 +60,8 @@ impl Tab {
             Tab::Hardware => "Hardware",
             Tab::Weather => "Clima",
             Tab::Agenda => "Agenda",
+            Tab::Disk => "Disco",
+            Tab::Tools => "Ferramentas",
             Tab::Settings => "Config",
         }
     }
@@ -69,6 +77,8 @@ impl Tab {
             Tab::Hardware => Icon::Chip,
             Tab::Weather => Icon::Cloud,
             Tab::Agenda => Icon::Calendar,
+            Tab::Disk => Icon::Disk,
+            Tab::Tools => Icon::Tools,
             Tab::Settings => Icon::Gear,
         }
     }
