@@ -108,7 +108,8 @@ fn device_card(ui: &mut Ui, p: &Palette, d: &Device, at: &str) {
             Some(v) => {
                 theme::hbar(ui, p, f32::from(v) / 100.0, p.text, 6.0);
                 let ch = if d.charging == Some(true) { " · carregando" } else { "" };
-                theme::caption(ui, p, format!("fonte: {}{ch} · atualizado {at}", d.source));
+                let when = if d.reason.is_empty() { format!("atualizado {at}") } else { d.reason.clone() };
+                theme::caption(ui, p, format!("fonte: {}{ch} · {when}", d.source));
             }
             None => theme::caption(ui, p, format!("{} (fonte: {})", d.reason, d.source)),
         }
@@ -133,7 +134,8 @@ pub fn peripherals_card(ui: &mut Ui, cx: &Cx, snap: &Snap) {
             ui.horizontal(|ui| {
                 role_icon(ui, &p, d.role, 9.0);
                 battery_icon(ui, &p, d.pct, d.charging == Some(true), vec2(26.0, 13.0));
-                ui.label(theme::big(level_text(d), 15.0, if d.pct.is_some() { p.text } else { p.muted }));
+                let live = d.pct.is_some() && d.reason.is_empty();
+                ui.label(theme::big(level_text(d), 15.0, if live { p.text } else { p.muted }));
                 ui.add(egui::Label::new(RichText::new(&d.name).small().color(p.muted)).truncate());
             });
         }

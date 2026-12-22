@@ -2,10 +2,11 @@
 //!  1. Windows device property `DEVPKEY_Device_BatteryLevel` (SetupAPI), any present device.
 //!  2. HID standard battery (usage page 0x84/0x85, usage 0x65 AbsoluteStateOfCharge / 0x66 RemainingCapacity),
 //!     read with the documented GET_REPORT only (`HidD_GetFeature` / `HidD_GetInputReport`).
-//!  3. Optional `headsetcontrol.exe` (detect-only) JSON output.
+//!  3. Xenta mouse receivers (1D57:FA60 and siblings): they broadcast the level on their own, we only listen.
+//!  4. Optional `headsetcontrol.exe` (detect-only) JSON output.
 //!
-//! Vendor protocols (Redragon H510 dongle 040B:0897, Xenta 1D57:FA60 ...) are NOT implemented: no source or
-//! documentation of a battery report was found (see docs/PERIPHERALS.md). Nothing is ever written to a device.
+//! The Redragon H510 dongle (040B:0897) does not pass the battery to the PC (see docs/PERIPHERALS.md).
+//! Nothing is ever written to a device.
 
 use eframe::egui;
 use std::collections::HashMap;
@@ -15,14 +16,18 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
-use windows::Win32::Foundation::{CloseHandle, DEVPROPKEY, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{CloseHandle, DEVPROPKEY, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    ReadFile,
 };
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{GUID, PCWSTR};
 
 const VISIBLE_EVERY: Duration = Duration::from_secs(45);
 const HIDDEN_EVERY: Duration = Duration::from_secs(180); // only while low-battery toasts are on
+const RECEIVER: &str = "receptor 2.4 GHz";
 const HELPER_URL: &str = "https://github.com/Sapd/HeadsetControl";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,7 +46,7 @@ pub struct Device {
     pub pct: Option<u8>,
     pub charging: Option<bool>,
     pub source: &'static str,
-    /// why there is no reading (empty when there is one)
+    /// why there is no reading, or why the one shown is old (empty when it is current)
     pub reason: String,
 }
 
@@ -88,6 +93,59 @@ pub fn decode_soc(report: &[u8], rid: u8, bits: u16, min: i64, max: i64) -> Opti
         _ => return None,
     };
     scale_pct(raw, min, max)
+}
+
+/// Battery broadcast of a Xenta mouse receiver.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct XentaFrame {
+    pub model: u8,
+    pub pct: u8,
+    pub charging: bool,
+}
+
+/// `[03, model, 40|41, state, level]`, state 1 = on battery, 2 = full, 3 = charging. Anything else the receiver
+/// sends (e.g. `03 xx 01 00 00` when the link blinks) is not a battery level.
+pub fn parse_xenta(r: &[u8]) -> Option<XentaFrame> {
+    let &[3, model, 0x40 | 0x41, state @ 1..=3, level, ..] = r else { return None };
+    // these two models count in tens
+    let level = if matches!(model, 0x10 | 0xB3) { level.checked_mul(10)? } else { level };
+    let pct = if state == 2 { 100 } else { level };
+    (1..=100).contains(&pct).then_some(XentaFrame { model, pct, charging: state != 1 })
+}
+
+fn xenta_name(model: u8) -> &'static str {
+    match model {
+        0x02 => "Attack Shark X8 SE",
+        0x06 => "Attack Shark X8 Plus",
+        0x07 => "Attack Shark X11 SE",
+        0x08 => "Attack Shark X8 Pro",
+        0x0E => "Attack Shark G3 Pro",
+        0x10 => "Attack Shark X6 / R1",
+        0x24 => "Attack Shark V6",
+        0x30 | 0x3D | 0x50 => "Delux M900 Pro",
+        0x47 => "IO Nova SE",
+        0x4E => "Attack Shark X3 Max",
+        0x55 => "Attack Shark X11",
+        0xBE => "Attack Shark X11 Pro",
+        0xE5 => "Attack Shark V3 Pro",
+        _ => "Mouse sem fio",
+    }
+}
+
+fn is_xenta(h: &HidIf) -> bool {
+    h.vid == 0x1D57 && matches!(h.pid, 0xFA60 | 0xFA61 | 0xFA65) && h.page == 0x0A && h.caps.0 >= 5 && h.caps.1 == 0
+}
+
+/// A mouse that went to sleep keeps its last level, with the time it was read in `reason`.
+fn keep_last(old: &Snap, new: &mut Snap) {
+    for d in new.devices.iter_mut().filter(|d| d.source == RECEIVER && d.pct.is_none()) {
+        let Some(o) = old.devices.iter().find(|o| o.id == d.id && o.source == RECEIVER && o.pct.is_some()) else {
+            continue;
+        };
+        let at = old.at.map_or_else(String::new, |t| t.format(" às %H:%M").to_string());
+        d.reason = if o.reason.is_empty() { format!("mouse parado; última leitura{at}") } else { o.reason.clone() };
+        (d.name, d.pct) = (o.name.clone(), o.pct);
+    }
 }
 
 /// HeadsetControl `--output json` (https://github.com/Sapd/HeadsetControl, `devices[].battery.{status,level}`).
@@ -213,6 +271,7 @@ struct HidIf {
     caps: (u16, u16, u16), // input / output / feature report byte lengths
     soc: Option<u8>,
     soc_note: String,
+    path: Vec<u16>,
 }
 
 fn open_query(path: &[u16]) -> Option<HANDLE> {
@@ -334,6 +393,7 @@ fn layer2() -> Vec<HidIf> {
                     caps: (caps.InputReportByteLength, caps.OutputReportByteLength, caps.FeatureReportByteLength),
                     soc: soc.0,
                     soc_note: soc.1,
+                    path: path.to_vec(),
                 });
             }
             let _ = CloseHandle(h);
@@ -343,7 +403,68 @@ fn layer2() -> Vec<HidIf> {
     out
 }
 
-// ---------- layer 3: HeadsetControl (detect-only) ----------
+// ---------- layer 3: Xenta mouse receivers (listen only) ----------
+
+/// Waits for the broadcast (one every ~2 s). Two equal frames in a row are required: every link-up starts with
+/// a false 100 %. Blocks up to 7 s, so only the sampler thread may call it. `raw` gets each frame for the diagnostics.
+fn listen_xenta(path: &[u16], raw: &mut Vec<String>) -> Result<XentaFrame, String> {
+    // SAFETY: NUL-terminated path; `ov`, `ev` and `buf` outlive every pending read, because a read that did not
+    // finish is cancelled and then waited for before the next loop turn or the return.
+    unsafe {
+        let h = CreateFileW(
+            PCWSTR(path.as_ptr()),
+            GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            None,
+        )
+        .map_err(|e| format!("não consegui abrir o receptor: {}", e.message()))?;
+        let Ok(ev) = CreateEventW(None, true, false, None) else {
+            let _ = CloseHandle(h);
+            return Err("sem evento do Windows".into());
+        };
+        let end = Instant::now() + Duration::from_secs(7);
+        let mut last = None;
+        let mut out = Err("o mouse não está transmitindo (desligado ou dormindo)".to_string());
+        loop {
+            let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+            if left == 0 {
+                break;
+            }
+            let mut buf = [0u8; 64];
+            let mut ov = OVERLAPPED { hEvent: ev, ..Default::default() };
+            let mut n = 0u32;
+            let started = ReadFile(h, Some(&mut buf), None, Some(&mut ov));
+            if let Err(e) = started
+                && e.code() != windows::Win32::Foundation::ERROR_IO_PENDING.to_hresult()
+            {
+                out = Err(format!("falha ao ler o receptor: {}", e.message()));
+                break;
+            }
+            if WaitForSingleObject(ev, left) != WAIT_OBJECT_0 {
+                let _ = CancelIoEx(h, Some(&ov));
+            }
+            if GetOverlappedResult(h, &ov, &mut n, true).is_err() {
+                break; // timed out or unplugged
+            }
+            let r = &buf[..(n as usize).min(buf.len())];
+            raw.push(r.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "));
+            let Some(f) = parse_xenta(r) else { continue };
+            if last == Some(f) {
+                out = Ok(f);
+                break;
+            }
+            last = Some(f);
+        }
+        let _ = CloseHandle(ev);
+        let _ = CloseHandle(h);
+        out
+    }
+}
+
+// ---------- layer 4: HeadsetControl (detect-only) ----------
 
 fn find_helper() -> Option<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> =
@@ -454,7 +575,16 @@ pub fn gather() -> Snap {
         };
         let id = vp(vid, pid);
         let note = ifs.iter().map(|h| h.soc_note.as_str()).find(|n| !n.is_empty()).unwrap_or("");
-        if let Some(p) = ifs.iter().find_map(|h| h.soc) {
+        if let Some(x) = ifs.iter().find(|h| is_xenta(h)) {
+            let mut raw = Vec::new();
+            let got = listen_xenta(&x.path, &mut raw);
+            diag.push(format!("  {id} receptor Xenta, só escuta: [{}] -> {got:?}", raw.join(" | ")));
+            let (name, pct, charging, reason) = match got {
+                Ok(f) => (xenta_name(f.model).to_string(), Some(f.pct), Some(f.charging), String::new()),
+                Err(e) => (if name.is_empty() { format!("Mouse {id}") } else { name }, None, None, e),
+            };
+            devices.push(Device { role: Role::Mouse, name, id, pct, charging, source: RECEIVER, reason });
+        } else if let Some(p) = ifs.iter().find_map(|h| h.soc) {
             devices.push(Device {
                 role,
                 name: if name.is_empty() { id.clone() } else { name },
@@ -465,7 +595,10 @@ pub fn gather() -> Snap {
                 reason: String::new(),
             });
         } else if role != Role::Other {
-            let why = if note.is_empty() {
+            let why = if (vid, pid) == (0x040B, 0x0897) {
+                "o receptor USB deste headset não repassa a bateria ao PC; o nível só chega ao Windows por Bluetooth"
+                    .to_string()
+            } else if note.is_empty() {
                 format!(
                     "sem relatório padrão de bateria no HID; o receptor {id} usa protocolo proprietário não documentado"
                 )
@@ -502,9 +635,9 @@ pub fn gather() -> Snap {
     let helper = find_helper();
     diag.push(match &helper {
         None => format!(
-            "Camada 3 (HeadsetControl): headsetcontrol.exe não encontrado no PATH nem ao lado do Deck ({HELPER_URL})"
+            "Camada 4 (HeadsetControl): headsetcontrol.exe não encontrado no PATH nem ao lado do Deck ({HELPER_URL})"
         ),
-        Some(p) => format!("Camada 3 (HeadsetControl): {}", p.display()),
+        Some(p) => format!("Camada 4 (HeadsetControl): {}", p.display()),
     });
     if let Some(p) = &helper {
         match run_helper(p) {
@@ -520,7 +653,10 @@ pub fn gather() -> Snap {
             Err(e) => diag.push(format!("  HeadsetControl falhou: {e}")),
         }
     }
-    for d in devices.iter_mut().filter(|d| d.role == Role::Headset && d.pct.is_none() && d.source != "HeadsetControl") {
+    for d in devices
+        .iter_mut()
+        .filter(|d| d.role == Role::Headset && d.pct.is_none() && d.source != "HeadsetControl" && d.id != "040B:0897")
+    {
         if helper.is_none() {
             d.reason.push_str("; instale o HeadsetControl para tentar (veja o link abaixo)");
         } else {
@@ -606,7 +742,8 @@ fn run(
         let every = if visible { VISIBLE_EVERY } else { HIDDEN_EVERY };
         let left = last.map_or(Duration::ZERO, |t| every.saturating_sub(t.elapsed()));
         if left.is_zero() || refresh.swap(false, Ordering::Relaxed) {
-            let snap = gather();
+            let mut snap = gather();
+            keep_last(&shared.lock().unwrap_or_else(|p| p.into_inner()).clone(), &mut snap);
             if toasts {
                 for d in &snap.devices {
                     let Some(p) = d.pct else { continue };
@@ -662,6 +799,52 @@ mod tests {
         assert_eq!(decode_soc(&[0x05], 5, 8, 0, 100), None); // truncated
         assert_eq!(decode_soc(&[0x05, 80], 5, 12, 0, 100), None); // odd width
         assert_eq!(decode_soc(&[0x05, 200], 5, 8, 0, 100), None); // out of logical range
+    }
+
+    #[test]
+    fn xenta_frames() {
+        let ok = |model, pct, charging| Some(XentaFrame { model, pct, charging });
+        assert_eq!(parse_xenta(&[3, 0x55, 0x40, 1, 69]), ok(0x55, 69, false));
+        assert_eq!(parse_xenta(&[3, 0x24, 0x41, 3, 81]), ok(0x24, 81, true));
+        assert_eq!(parse_xenta(&[3, 0x55, 0x40, 2, 97]), ok(0x55, 100, true)); // full, on the cable
+        assert_eq!(parse_xenta(&[3, 0x10, 0x40, 1, 7]), ok(0x10, 70, false)); // counts in tens
+        assert_eq!(parse_xenta(&[3, 0xE5, 1, 0, 0]), None); // link blink, not 0 %
+        assert_eq!(parse_xenta(&[3, 0x55, 0x40, 1, 0]), None);
+        assert_eq!(parse_xenta(&[3, 0x55, 0x40, 1, 101]), None);
+        assert_eq!(parse_xenta(&[3, 0x10, 0x40, 1, 200]), None);
+        assert_eq!(parse_xenta(&[2, 0x55, 0x40, 1, 69]), None);
+        assert_eq!(parse_xenta(&[3, 0x55, 0x40, 1]), None);
+    }
+
+    #[test]
+    fn sleeping_mouse_keeps_its_last_level() {
+        let snap = |pct, name: &str, reason: &str| Snap {
+            devices: vec![Device {
+                role: Role::Mouse,
+                name: name.into(),
+                id: "1D57:FA60".into(),
+                pct,
+                charging: None,
+                source: RECEIVER,
+                reason: reason.into(),
+            }],
+            at: Some(chrono::Local::now()),
+            ..Default::default()
+        };
+        let mut b = snap(None, "2.4G", "dormindo");
+        keep_last(&snap(Some(85), "X11", ""), &mut b);
+        assert_eq!((b.devices[0].pct, b.devices[0].name.as_str()), (Some(85), "X11"));
+        let first = b.devices[0].reason.clone();
+        assert!(first.starts_with("mouse parado; última leitura às "));
+        let mut c = snap(None, "2.4G", "dormindo"); // still asleep: the original time stays
+        keep_last(&b, &mut c);
+        assert_eq!(c.devices[0].reason, first);
+        let mut d = snap(Some(84), "X11", ""); // awake again
+        keep_last(&c, &mut d);
+        assert_eq!((d.devices[0].pct, d.devices[0].reason.as_str()), (Some(84), ""));
+        let mut e = snap(None, "2.4G", "dormindo"); // never read
+        keep_last(&Snap::default(), &mut e);
+        assert_eq!(e.devices[0].pct, None);
     }
 
     #[test]

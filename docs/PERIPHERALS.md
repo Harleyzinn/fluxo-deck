@@ -6,7 +6,8 @@ Nunca escreve nada em dispositivo: só leituras passivas / GET_REPORT padrão. P
 ## Camadas
 1. **Windows**: `DEVPKEY_Device_BatteryLevel` `{104EA319-6EE2-4701-BD47-8DDBF425BBE5},2` (e `,3` carregando) via SetupAPI nos dispositivos presentes de classe Bluetooth/HIDClass/Mouse/MEDIA/AudioEndpoint/Keyboard/USB/Xbox.
 2. **HID padrão**: interfaces com value caps da página 0x84/0x85, usos 0x65 (AbsoluteStateOfCharge) / 0x66 (RemainingCapacity); lê com `HidD_GetFeature`/`HidD_GetInputReport` (abre com acesso 0). Só layout "1 valor logo após o report id" (8/16 bits).
-3. **HeadsetControl** (opcional, só detecta; nunca baixa): `headsetcontrol.exe -b --output json` no PATH ou ao lado do Deck. https://github.com/Sapd/HeadsetControl
+3. **Receptor Xenta** (`1D57:FA60/FA61/FA65`, coleção 0x0A:0x0, só entrada): o receptor transmite `03 <modelo> 40|41 <estado> <nível>` a cada ~2 s; o Deck só escuta (abre somente leitura). Estado 1 = na bateria, 2 = cheia, 3 = carregando. Exige dois quadros iguais seguidos (ao reconectar vem um 100% falso). Mouse dormindo mantém a última leitura com o horário.
+4. **HeadsetControl** (opcional, só detecta; nunca baixa): `headsetcontrol.exe -b --output json` no PATH ou ao lado do Deck. https://github.com/Sapd/HeadsetControl
 
 Amostragem: a cada 45 s com Home/aba visível; a cada 180 s só se o aviso de bateria baixa estiver ligado; thread dormindo (park) caso contrário. Aviso (toast) em 20% e 10%, uma vez por cruzamento, não avisa carregando. Config: `notify_battery` em settings.json (checkbox na aba).
 
@@ -19,8 +20,8 @@ Amostragem: a cada 45 s com Home/aba visível; a cada 180 s só se o aviso de ba
 | "Unified Virtual HID" / Feizhi (HID virtual de software, filtrado) | 9512:9512 | — | — | — |
 | F998 (interface de áudio Focusrite, não é periférico sem fio) | 1235:0003 | — | — | — |
 
-Nenhum dispositivo expõe a propriedade de bateria do Windows nem a página HID de bateria: **mouse e headset não têm leitura nesta máquina** (cards mostram "sem leitura" + motivo). `headsetcontrol.exe` não está instalado aqui.
+Nenhum dispositivo expõe a propriedade de bateria do Windows nem a página HID de bateria. O **mouse** é lido pela camada 3 (Attack Shark X11, modelo 0x55; quadro real `03 55 40 01 55` = 85%). O **headset** segue "sem leitura".
 
-## Pesquisa de protocolo proprietário (sem evidência utilizável → não implementado)
-- 040B:0897 (Redragon Zeus/H510 PRO): nenhuma fonte com formato de relatório de bateria. Issues no monitor de baterias de terceiros dizem que o receptor "não tem canal de bateria legível" (ex.: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/3087). Falta: captura USB (USBPcap + Wireshark) do software Redragon mostrando o nível, ou o código-fonte do HeadsetControl com esse VID/PID. Não consegui buscar o repositório do HeadsetControl por falta de API de busca sem autenticação; se o `headsetcontrol.exe` suportar o aparelho, a camada 3 funciona sem mudança no Deck.
-- 1D57:FA60 (Xenta): issues (https://github.com/ferloom/Wireless-Device-Battery-Monitor/issues/792, https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/4835) confirmam que existe byte de nível mas não publicam report id/offset; "no driver or family fits yet". Falta: captura do app do fabricante do mouse ou fonte de decodificador.
+## Protocolos proprietários
+- 1D57:FA60 (Xenta): formato documentado em https://github.com/Kxinha/Attack-Shark-Battery-KDE (MIT) e https://github.com/krisgfx9/Wireless-Device-Battery-Monitor (GPL-3.0, usado só como referência do formato e dos códigos de modelo; nenhum código copiado).
+- 040B:0897 (Redragon Zeus/H510 PRO): o receptor não repassa a bateria. Capturas USB de outros donos não mostram nenhum relatório de nível, e o projeto acima encerrou o pedido por "no readable battery channel" (https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/438). O nível só chega ao Windows com o headset ligado por Bluetooth.
