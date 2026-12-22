@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod disk;
 mod nn;
 mod store;
 mod sysmon;
 mod tabs;
 mod theme;
+mod tools;
 
 use eframe::egui;
 

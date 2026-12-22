@@ -21,6 +21,8 @@ pub struct DeckApp {
     focus: FocusState,
     notes: NotesState,
     neural: NeuralState,
+    disk: tabs::disk::DiskState,
+    tools: tabs::tools::ToolsState,
     settings_path: PathBuf,
     settings_dirty_at: Option<Instant>,
     status: Option<(String, Instant, bool)>,
@@ -35,6 +37,10 @@ impl DeckApp {
         let (notes, w) = NotesState::load(dir.join("notes.json"));
         warnings.extend(w);
         settings.sanitize();
+        let (disk, w) = tabs::disk::DiskState::new();
+        warnings.extend(w);
+        let (tools, w) = tabs::tools::ToolsState::new(&cc.egui_ctx);
+        warnings.extend(w);
         theme::apply(&cc.egui_ctx, &settings);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sampler = Sampler::start(cc.egui_ctx.clone(), settings.refresh_ms);
@@ -47,6 +53,8 @@ impl DeckApp {
             focus: FocusState::default(),
             notes,
             neural: NeuralState::new(&cc.egui_ctx, settings.nn.clone()),
+            disk,
+            tools,
             settings_path: dir.join("settings.json"),
             settings_dirty_at: None,
             status,
@@ -389,6 +397,8 @@ impl eframe::App for DeckApp {
                     ch.any |= dirty;
                 }
                 Tab::Notes => self.notes.show(ui, &cx),
+                Tab::Disk => self.disk.show(ui, &cx),
+                Tab::Tools => self.tools.show(ui, &cx),
                 Tab::Settings => {
                     ch = tabs::settings::show(ui, &cx, &mut self.settings, &mut self.scale_draft, &self.data_dir);
                 }
@@ -440,6 +450,7 @@ impl eframe::App for DeckApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sampler.stop();
         self.neural.stop();
+        self.tools.stop();
         let _ = self.notes.flush(true);
         self.settings.nn = self.neural.cfg.clone();
         let _ = store::save_atomic(&self.settings_path, &self.settings);
