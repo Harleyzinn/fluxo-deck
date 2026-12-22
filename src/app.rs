@@ -1,0 +1,447 @@
+//! Application shell: sidebar, tab routing, repaint scheduling, persistence, window control.
+
+use crate::store::{self, Settings};
+use crate::sysmon::{Sampler, SysSnapshot};
+use crate::tabs::{self, Cx, Tab, focus::FocusState, neural::NeuralState, notes::NotesState};
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, ViewportCommand, vec2};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SETTINGS_DEBOUNCE: Duration = Duration::from_millis(600);
+const STATUS_TTL: Duration = Duration::from_secs(8);
+
+pub struct DeckApp {
+    settings: Settings,
+    pal: Palette,
+    tab: Tab,
+    sampler: Sampler,
+    snap: Arc<SysSnapshot>,
+    focus: FocusState,
+    notes: NotesState,
+    neural: NeuralState,
+    settings_path: PathBuf,
+    settings_dirty_at: Option<Instant>,
+    status: Option<(String, Instant, bool)>,
+    scale_draft: f32,
+    fullscreen: bool,
+    data_dir: String,
+}
+
+impl DeckApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, mut settings: Settings, mut warnings: Vec<String>) -> Self {
+        let dir = store::data_dir();
+        let (notes, w) = NotesState::load(dir.join("notes.json"));
+        warnings.extend(w);
+        settings.sanitize();
+        theme::apply(&cc.egui_ctx, &settings);
+        cc.egui_ctx.set_zoom_factor(settings.ui_scale);
+        let sampler = Sampler::start(cc.egui_ctx.clone(), settings.refresh_ms);
+        let status = warnings.into_iter().next().map(|w| (w, Instant::now() + Duration::from_secs(20), true));
+        Self {
+            pal: Palette::new(&settings),
+            tab: Tab::from_index(settings.last_tab),
+            snap: sampler.latest(),
+            sampler,
+            focus: FocusState::default(),
+            notes,
+            neural: NeuralState::new(&cc.egui_ctx, settings.nn.clone()),
+            settings_path: dir.join("settings.json"),
+            settings_dirty_at: None,
+            status,
+            scale_draft: settings.ui_scale,
+            fullscreen: settings.monitor.is_some(),
+            data_dir: dir.display().to_string(),
+            settings,
+        }
+    }
+
+    fn say(&mut self, msg: impl Into<String>, error: bool) {
+        self.status = Some((msg.into(), Instant::now() + STATUS_TTL, error));
+    }
+
+    fn mark_settings(&mut self) {
+        self.settings_dirty_at.get_or_insert_with(Instant::now);
+    }
+
+    fn save_settings(&mut self) {
+        match store::save_atomic(&self.settings_path, &self.settings) {
+            Ok(()) => self.settings_dirty_at = None,
+            Err(e) => {
+                self.settings_dirty_at = Some(Instant::now());
+                self.say(format!("Falha ao salvar configurações: {e}"), true);
+            }
+        }
+    }
+
+    fn apply_window(&self, ctx: &egui::Context) {
+        let s = &self.settings;
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if s.always_on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
+        match s.monitor {
+            Some(m) => {
+                ctx.send_viewport_cmd(ViewportCommand::SetMonitor(m));
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+            }
+            None => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false)),
+        }
+    }
+
+    /// Remember window geometry (normal state only) so it reopens where it was.
+    fn track_window(&mut self, ctx: &egui::Context) {
+        let (outer, inner, fs, max, min) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.fullscreen, v.maximized, v.minimized)
+        });
+        self.fullscreen = fs.unwrap_or(false);
+        if self.fullscreen || max.unwrap_or(false) || min.unwrap_or(false) {
+            return;
+        }
+        if let (Some(o), Some(i)) = (outer, inner) {
+            let (pos, size) = ([o.min.x, o.min.y], [i.width(), i.height()]);
+            let sane = pos.iter().all(|v| v.is_finite() && v.abs() < 20000.0)
+                && size.iter().all(|v| v.is_finite() && *v >= 300.0 && *v < 10000.0);
+            if sane && (self.settings.window_pos != Some(pos) || self.settings.window_size != Some(size)) {
+                self.settings.window_pos = Some(pos);
+                self.settings.window_size = Some(size);
+                self.mark_settings();
+            }
+        }
+    }
+
+    /// Custom title bar, 1px outline and edge resizing (the window has no native decorations).
+    fn window_chrome(&self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        use theme::Icon;
+        let pal = self.pal;
+        let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+        let frame_rect = ctx.content_rect();
+
+        if !self.fullscreen {
+            egui::Panel::top("titlebar")
+                .exact_size(30.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::new().fill(pal.panel))
+                .show(ui, |ui| {
+                    let rect = ui.max_rect();
+                    let drag = ui.interact(rect, ui.scope_id().with("tb_drag"), Sense::click_and_drag());
+                    if drag.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    if drag.double_clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
+                    ui.painter().text(
+                        rect.left_center() + vec2(14.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        "DECK",
+                        egui::FontId::proportional(13.0),
+                        pal.text,
+                    );
+                    let buttons = [
+                        (Icon::Close, ViewportCommand::Close),
+                        (if maximized { Icon::Restore } else { Icon::Max }, ViewportCommand::Maximized(!maximized)),
+                        (Icon::Min, ViewportCommand::Minimized(true)),
+                    ];
+                    for (i, (icon, cmd)) in buttons.into_iter().enumerate() {
+                        let b = egui::Rect::from_min_size(
+                            egui::pos2(rect.right() - 46.0 * (i + 1) as f32, rect.top()),
+                            vec2(46.0, rect.height()),
+                        );
+                        let r = ui.interact(b, ui.scope_id().with(("tb_btn", i)), Sense::click());
+                        let close_hot = icon == Icon::Close && r.hovered();
+                        if close_hot {
+                            ui.painter().rect_filled(b, 0, Color32::WHITE);
+                        } else if r.hovered() {
+                            ui.painter().rect_filled(b, 0, pal.card);
+                        }
+                        let col = if close_hot { Color32::BLACK } else { pal.text };
+                        theme::draw_icon(ui.painter(), b.center(), 5.0, icon, col);
+                        if r.clicked() {
+                            ctx.send_viewport_cmd(cmd);
+                        }
+                    }
+                });
+        }
+
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("deck_outline")))
+            .rect_stroke(frame_rect, 0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+
+        if self.fullscreen || maximized {
+            return;
+        }
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        use egui::{CursorIcon as C, ResizeDirection as D};
+        const M: f32 = 5.0;
+        let (l, r) = (pos.x - frame_rect.left() < M, frame_rect.right() - pos.x < M);
+        let (t, b) = (pos.y - frame_rect.top() < M, frame_rect.bottom() - pos.y < M);
+        let hit = match (l, r, t, b) {
+            (true, _, true, _) => Some((D::NorthWest, C::ResizeNwSe)),
+            (_, true, true, _) => Some((D::NorthEast, C::ResizeNeSw)),
+            (true, _, _, true) => Some((D::SouthWest, C::ResizeNeSw)),
+            (_, true, _, true) => Some((D::SouthEast, C::ResizeNwSe)),
+            (true, ..) => Some((D::West, C::ResizeHorizontal)),
+            (_, true, ..) => Some((D::East, C::ResizeHorizontal)),
+            (_, _, true, _) => Some((D::North, C::ResizeVertical)),
+            (_, _, _, true) => Some((D::South, C::ResizeVertical)),
+            _ => None,
+        };
+        if let Some((dir, cursor)) = hit {
+            ctx.set_cursor_icon(cursor);
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+            }
+        }
+    }
+
+    fn schedule_repaints(&self, ctx: &egui::Context, minimized: bool) {
+        let tab = self.tab;
+        let stats_visible = tab == Tab::System;
+        self.sampler.set_level(if minimized { 0 } else { match tab { Tab::Home => 1, Tab::System => 2, _ => 0 } });
+        if minimized {
+            return;
+        }
+        let secs_visible = matches!(tab, Tab::Home | Tab::Focus);
+        if secs_visible {
+            // wake right after the next whole second so the clock never lags
+            let ms = 1000 - u64::from(chrono::Timelike::nanosecond(&chrono::Local::now()) / 1_000_000 % 1000);
+            let fast = tab == Tab::Focus && self.focus.stopwatch_running();
+            ctx.request_repaint_after(Duration::from_millis(if fast { 50 } else { ms + 15 }));
+        }
+        if stats_visible {
+            // safety net in case a sample wake-up is missed
+            ctx.request_repaint_after(Duration::from_millis(self.settings.refresh_ms * 2));
+        }
+        // a running timer must fire (and show its alert) even on tabs that otherwise never repaint
+        if let Some(d) = self.focus.next_deadline(Instant::now()) {
+            ctx.request_repaint_after(d + Duration::from_millis(20));
+        }
+        if self.notes.is_dirty() {
+            ctx.request_repaint_after(Duration::from_millis(750));
+        }
+        if self.settings_dirty_at.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(650));
+        }
+        if let Some((_, until, _)) = &self.status {
+            ctx.request_repaint_after(until.saturating_duration_since(Instant::now()) + Duration::from_millis(20));
+        }
+    }
+}
+
+impl eframe::App for DeckApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        self.snap = self.sampler.latest();
+
+        if self.focus.tick(Instant::now(), &self.settings) {
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            if self.settings.notify_windows
+                && let Some(msg) = self.focus.alert.clone()
+            {
+                // own thread: the toast call can block; failure only goes to crash.log
+                std::thread::spawn(move || {
+                    if let Err(e) = notify_rust::Notification::new().summary("Deck").body(&msg).show() {
+                        store::log_line(&format!("toast failed: {e}"));
+                    }
+                });
+            }
+        }
+
+        // worker trains/repaints at 30 Hz on Neural, 10 Hz (mini viewer) on Home, sleeps elsewhere
+        let nn_ms = match (self.tab, minimized) {
+            (Tab::Neural, false) => 33,
+            (Tab::Home, false) => 100,
+            _ => 0,
+        };
+        self.neural.sync(nn_ms);
+
+        if let Some(e) = self.notes.flush(false) {
+            self.say(e, true);
+        }
+        if self.settings_dirty_at.is_some_and(|t| t.elapsed() >= SETTINGS_DEBOUNCE) {
+            self.save_settings();
+        }
+        if self.status.as_ref().is_some_and(|(_, until, _)| Instant::now() >= *until) {
+            self.status = None;
+        }
+
+        self.track_window(ctx);
+        let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
+        if f11 || (esc && self.fullscreen) {
+            let target = if f11 { !self.fullscreen } else { false };
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(target));
+        }
+
+        self.schedule_repaints(ctx, minimized);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let pal = self.pal;
+        let ctx = ui.ctx().clone();
+        let mut goto = None;
+        let mut quit = false;
+
+        self.window_chrome(&ctx, ui);
+
+        egui::Panel::left("nav")
+            .exact_size(132.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(pal.panel).inner_margin(Margin::same(10)))
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new("DECK").size(20.0).strong().color(pal.accent));
+                theme::caption(ui, &pal, "painel pessoal");
+                ui.add_space(14.0);
+                for t in Tab::ALL {
+                    let sel = self.tab == t;
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                    let bg = if sel {
+                        pal.accent.gamma_multiply(0.22)
+                    } else if resp.hovered() {
+                        pal.card
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
+                    if sel {
+                        let bar = egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(3.0, rect.height() - 16.0));
+                        ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
+                    }
+                    let col = if sel { pal.text } else { pal.muted };
+                    theme::draw_icon(ui.painter(), rect.left_center() + vec2(22.0, 0.0), 8.0, t.icon(), col);
+                    ui.painter().text(
+                        rect.left_center() + vec2(40.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        t.label(),
+                        egui::FontId::proportional(14.5),
+                        col,
+                    );
+                    if resp.clicked() {
+                        goto = Some(t);
+                    }
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("Sair").color(pal.muted)).frame(false)).clicked() {
+                        quit = true;
+                    }
+                    if self.fullscreen {
+                        theme::caption(ui, &pal, "F11 / Esc: janela");
+                    } else {
+                        theme::caption(ui, &pal, "F11: tela cheia");
+                    }
+                });
+            });
+
+        egui::Panel::bottom("status")
+            .exact_size(24.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(pal.panel).inner_margin(Margin::symmetric(14, 3)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| match &self.status {
+                    Some((msg, _, err)) => {
+                        ui.label(RichText::new(msg).small().color(if *err { pal.danger } else { pal.ok }));
+                    }
+                    None => {
+                        let n = self.notes.open_tasks().count();
+                        theme::caption(ui, &pal, format!("{n} tarefa(s) aberta(s) · {}", self.neural.summary()));
+                    }
+                });
+            });
+
+        let cx = Cx { pal, sys: self.snap.clone(), now: chrono::Local::now() };
+        let mut ch = tabs::settings::Changes::default();
+
+        egui::CentralPanel::default().frame(Frame::new().fill(pal.bg).inner_margin(Margin::same(14))).show(ui, |ui| {
+            if let Some(msg) = self.focus.alert.clone() {
+                Frame::new()
+                    .fill(pal.warn.gamma_multiply(0.3))
+                    .stroke(Stroke::new(1.5, pal.warn))
+                    .corner_radius(10)
+                    .inner_margin(Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(msg.clone()).strong().color(pal.warn));
+                            if ui.button("Dispensar").clicked() {
+                                self.focus.alert = None;
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            match self.tab {
+                Tab::Home => tabs::home::show(ui, &cx, &self.focus, &self.notes, &mut self.neural, &self.settings),
+                Tab::System => tabs::system::show(ui, &cx),
+                Tab::Neural => {
+                    if let Some(cfg) = self.neural.show(ui, &cx) {
+                        self.settings.nn = cfg;
+                        ch.any = true;
+                    }
+                }
+                Tab::Focus => {
+                    let mut dirty = false;
+                    self.focus.show(ui, &cx, &mut self.settings, &mut dirty);
+                    ch.any |= dirty;
+                }
+                Tab::Notes => self.notes.show(ui, &cx),
+                Tab::Settings => {
+                    ch = tabs::settings::show(ui, &cx, &mut self.settings, &mut self.scale_draft, &self.data_dir);
+                }
+            }
+        });
+
+        if let Some(t) = goto {
+            self.tab = t;
+            self.settings.last_tab = t.index();
+            self.mark_settings();
+        }
+        if ch.theme {
+            self.pal = Palette::new(&self.settings);
+            theme::apply(&ctx, &self.settings);
+        }
+        if ch.scale {
+            ctx.set_zoom_factor(self.settings.ui_scale);
+        }
+        if ch.window {
+            self.apply_window(&ctx);
+        }
+        if ch.refresh {
+            self.sampler.set_interval(self.settings.refresh_ms);
+        }
+        if ch.reset_window {
+            self.settings.window_pos = None;
+            self.settings.window_size = None;
+            self.settings.monitor = None;
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(1280.0, 720.0)));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(80.0, 80.0)));
+            self.say("Janela redefinida.", false);
+            ch.any = true;
+        }
+        if ch.any {
+            self.mark_settings();
+        }
+        if quit {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let c = self.pal.bg;
+        [f32::from(c.r()) / 255.0, f32::from(c.g()) / 255.0, f32::from(c.b()) / 255.0, 1.0]
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.sampler.stop();
+        self.neural.stop();
+        let _ = self.notes.flush(true);
+        self.settings.nn = self.neural.cfg.clone();
+        let _ = store::save_atomic(&self.settings_path, &self.settings);
+    }
+}

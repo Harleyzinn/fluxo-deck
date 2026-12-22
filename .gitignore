@@ -1,0 +1,5 @@
+/target
+*.bak
+*.old
+*.new
+.env
