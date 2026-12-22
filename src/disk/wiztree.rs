@@ -25,10 +25,29 @@ pub fn detect(configured: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         c.extend(std::env::split_paths(&path).map(|d| d.join("WizTree64.exe")));
     }
-    c.into_iter().find(|p| p.is_file())
+    if let Some(found) = c.iter().find(|p| p.is_file()) {
+        return Some(found.clone());
+    }
+    portable_copy()
 }
 
-/// Parse a WizTree CSV export. Rows before the `File Name` header (comment line) are ignored.
+/// Portable zips are usually unpacked to `Downloads\wiztree_x_y_portable`: look one level down.
+fn portable_copy() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+    for dir in ["Downloads", "Desktop", "Documents"] {
+        let Ok(rd) = std::fs::read_dir(home.join(dir)) else { continue };
+        for e in rd.flatten() {
+            let is_wiztree = e.file_name().to_string_lossy().to_ascii_lowercase().starts_with("wiztree");
+            let exe = e.path().join("WizTree64.exe");
+            if is_wiztree && exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
+/// Parse a WizTree CSV export. The comment line and the (localised) header are skipped: data starts at the first row with a numeric Size.
 /// Folder rows end with `\`; their Size already includes descendants.
 pub fn parse_csv<R: Read>(src: R, root: &str, cancel: &AtomicBool, rows: &AtomicU64) -> Result<Report, String> {
     let mut rd = csv::ReaderBuilder::new().has_headers(false).flexible(true).from_reader(src);
@@ -47,9 +66,14 @@ pub fn parse_csv<R: Read>(src: R, root: &str, cancel: &AtomicBool, rows: &Atomic
         let Some(first) = rec.get(0) else { continue };
         let name = String::from_utf8_lossy(first);
         let name = name.trim_start_matches('\u{feff}');
+        // The comment line and the header are localised ("Nome do Arquivo" in pt-BR), so data starts
+        // at the first row whose Size column is a number.
         if !seen_header {
-            seen_header = name.eq_ignore_ascii_case("File Name");
-            continue;
+            seen_header =
+                rec.get(1).is_some_and(|b| std::str::from_utf8(b).is_ok_and(|s| s.trim().parse::<u64>().is_ok()));
+            if !seen_header {
+                continue;
+            }
         }
         let n = rows.fetch_add(1, Relaxed);
         if n.is_multiple_of(8192) && cancel.load(Relaxed) {
@@ -62,7 +86,7 @@ pub fn parse_csv<R: Read>(src: R, root: &str, cancel: &AtomicBool, rows: &Atomic
         }
     }
     if !seen_header {
-        return Err("CSV sem cabeçalho 'File Name' (versão do WizTree não suportada?)".into());
+        return Err("CSV sem linhas de dados (versão do WizTree não suportada?)".into());
     }
     Ok(col.finish("WizTree"))
 }
@@ -158,6 +182,18 @@ mod tests {
         assert_eq!(r.top_files[0], ("C:\\Meus, \"docs\"\\relatório ação.PDF".to_string(), 400));
         assert!(r.by_ext.contains(&("pdf".to_string(), 400)));
         assert!(r.by_ext.contains(&("mp4".to_string(), 300)));
+    }
+
+    #[test]
+    fn parses_localised_pt_br_export() {
+        // Real header of WizTree 4.31 on a pt-BR Windows (comment line + localised header + drive columns).
+        let csv = "Gerado por WizTree 4.31 12/22/2026 3:52:16 PM (Você pode esconder esta mensagem)\r\n\
+            Nome do Arquivo,Tamanho,Alocado,Modificado,Atributos,Arquivos,Pastas,DRIVECAPACITY,FREESPACE,USEDSPACE,RESERVEDSPACE\r\n\
+            \"C:\\Pasta\\\",2000,2048,2026/12/22 15:52:05,0,3,1,510939623424,71101554688,439838068736,0\r\n\
+            \"C:\\Pasta\\a.bin\",1500,1536,2026/12/22 15:52:05,32,0,0\r\n";
+        let r = parse(csv, r"C:\Pasta");
+        assert_eq!(r.total, 2000);
+        assert_eq!(r.top_files[0].1, 1500);
     }
 
     #[test]

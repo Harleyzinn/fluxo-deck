@@ -41,7 +41,9 @@ pub fn show(ui: &mut Ui, cx: &Cx, d: HomeData<'_>) -> Option<Tab> {
             // ---- clock
             theme::titled_card(&mut c[0], &p, "Agora", |ui| {
                 ui.label(theme::big(cx.now.format("%H:%M:%S").to_string(), 52.0, p.text));
-                ui.label(RichText::new(cx.now.format("%A, %d/%m/%Y").to_string()).color(p.muted));
+                let dia = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+                    [chrono::Datelike::weekday(&cx.now).num_days_from_monday() as usize];
+                ui.label(RichText::new(format!("{dia}, {}", cx.now.format("%d/%m/%Y"))).color(p.muted));
                 if sys.ready {
                     theme::caption(ui, &p, format!("uptime {}", theme::fmt_uptime(sys.uptime)));
                 }
