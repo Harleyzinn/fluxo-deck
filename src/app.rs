@@ -2,9 +2,12 @@
 
 use crate::store::{self, Settings};
 use crate::sysmon::{Sampler, SysSnapshot};
-use crate::tabs::{self, Cx, Tab, focus::FocusState, neural::NeuralState, notes::NotesState};
 use crate::hw::HwSampler;
 use crate::tabs::media::MediaState;
+use crate::tabs::{
+    self, Cx, Tab, agenda::AgendaState, focus::FocusState, neural::NeuralState, notes::NotesState,
+    weather::WeatherState,
+};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, ViewportCommand, vec2};
 use std::path::PathBuf;
@@ -25,6 +28,8 @@ pub struct DeckApp {
     neural: NeuralState,
     media: MediaState,
     hw: HwSampler,
+    weather: WeatherState,
+    agenda: AgendaState,
     settings_path: PathBuf,
     settings_dirty_at: Option<Instant>,
     status: Option<(String, Instant, bool)>,
@@ -38,6 +43,10 @@ impl DeckApp {
         let dir = store::data_dir();
         let (notes, w) = NotesState::load(dir.join("notes.json"));
         warnings.extend(w);
+        let (weather, w) = WeatherState::load(dir.join("weather.json"), cc.egui_ctx.clone());
+        warnings.extend(w);
+        let (agenda, w) = AgendaState::load(dir.join("agenda.json"), cc.egui_ctx.clone(), chrono::Local::now().date_naive());
+        warnings.extend(w);
         settings.sanitize();
         theme::apply(&cc.egui_ctx, &settings);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
@@ -50,6 +59,8 @@ impl DeckApp {
             sampler,
             focus: FocusState::default(),
             notes,
+            weather,
+            agenda,
             neural: NeuralState::new(&cc.egui_ctx, settings.nn.clone()),
             media: MediaState::new(&cc.egui_ctx),
             hw: HwSampler::start(cc.egui_ctx.clone()),
@@ -231,6 +242,14 @@ impl DeckApp {
         if let Some(d) = self.focus.next_deadline(Instant::now()) {
             ctx.request_repaint_after(d + Duration::from_millis(20));
         }
+        if self.agenda.is_dirty() {
+            ctx.request_repaint_after(Duration::from_millis(750));
+        }
+        // next agenda reminder (capped at 30 min); weather/agenda labels refresh once a minute while visible
+        ctx.request_repaint_after(self.agenda.next_deadline(chrono::Local::now()));
+        if matches!(tab, Tab::Weather | Tab::Agenda) {
+            ctx.request_repaint_after(Duration::from_secs(60));
+        }
         if self.notes.is_dirty() {
             ctx.request_repaint_after(Duration::from_millis(750));
         }
@@ -270,6 +289,12 @@ impl eframe::App for DeckApp {
         };
         self.neural.sync(nn_ms);
 
+        self.weather.poll();
+        self.agenda.poll();
+        self.agenda.tick(chrono::Local::now(), self.settings.notify_windows);
+        for e in [self.weather.flush(), self.agenda.flush(false)].into_iter().flatten() {
+            self.say(e, true);
+        }
         if let Some(e) = self.notes.flush(false) {
             self.say(e, true);
         }
@@ -385,6 +410,7 @@ impl eframe::App for DeckApp {
                     });
                 ui.add_space(6.0);
             }
+            self.agenda.banner(ui, &pal);
             match self.tab {
                 Tab::Home => tabs::home::show(ui, &cx, &self.focus, &self.notes, &mut self.neural, &self.settings),
                 Tab::System => tabs::system::show(ui, &cx),
@@ -402,6 +428,8 @@ impl eframe::App for DeckApp {
                 Tab::Notes => self.notes.show(ui, &cx),
                 Tab::Media => self.media.show(ui, &cx),
                 Tab::Hardware => tabs::hardware::show(ui, &cx, &self.hw.latest()),
+                Tab::Weather => self.weather.show(ui, &cx),
+                Tab::Agenda => self.agenda.show(ui, &cx),
                 Tab::Settings => {
                     ch = tabs::settings::show(ui, &cx, &mut self.settings, &mut self.scale_draft, &self.data_dir);
                 }
@@ -454,6 +482,8 @@ impl eframe::App for DeckApp {
         self.sampler.stop();
         self.neural.stop();
         let _ = self.notes.flush(true);
+        self.weather.stop();
+        self.agenda.stop();
         self.settings.nn = self.neural.cfg.clone();
         let _ = store::save_atomic(&self.settings_path, &self.settings);
     }

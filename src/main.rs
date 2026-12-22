@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agenda;
 mod app;
 mod hw;
 mod media;
@@ -8,6 +9,7 @@ mod store;
 mod sysmon;
 mod tabs;
 mod theme;
+mod weather;
 
 use eframe::egui;
 
