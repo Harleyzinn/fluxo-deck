@@ -12,6 +12,7 @@ pub struct Changes {
     pub scale: bool,
     pub refresh: bool,
     pub reset_window: bool,
+    pub autostart: bool,
     /// anything at all changed (needs saving)
     pub any: bool,
 }
@@ -23,6 +24,7 @@ pub fn show(
     scale_draft: &mut f32,
     data_dir: &str,
     upd: &mut crate::update::Updater,
+    autostart: &mut bool,
 ) -> Changes {
     let p = cx.pal;
     let mut ch = Changes::default();
@@ -76,11 +78,51 @@ pub fn show(
                 }
                 ch.window |= ui.checkbox(&mut s.always_on_top, "Sempre no topo").changed();
                 ch.any |= ui.checkbox(&mut s.start_maximized, "Iniciar maximizado").changed();
+                ch.autostart = ui.checkbox(autostart, "Iniciar com o Windows").changed();
+                ui.horizontal(|ui| {
+                    ui.label("Modo relógio após");
+                    ch.any |= ui
+                        .add(egui::DragValue::new(&mut s.clock_after_min).range(0..=120).custom_formatter(|v, _| {
+                            if v < 1.0 { "nunca".into() } else { format!("{v:.0} min parado") }
+                        }))
+                        .changed();
+                });
                 if ui.button("Redefinir posição/tamanho").clicked() {
                     ch.reset_window = true;
                 }
                 theme::caption(ui, &p, "F11 alterna tela cheia · Esc sai da tela cheia");
                 theme::caption(ui, &p, "Posição e tamanho da janela são lembrados ao fechar.");
+            });
+
+            ui.add_space(4.0);
+            theme::titled_card(ui, &p, "Cartões da Home", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (key, label) in super::home::CARDS {
+                        let on = !s.home_hidden.iter().any(|h| h == key);
+                        if ui.selectable_label(on, label).clicked() {
+                            if on {
+                                s.home_hidden.push(key.into());
+                            } else {
+                                s.home_hidden.retain(|h| h != key);
+                            }
+                            ch.any = true;
+                        }
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            theme::titled_card(ui, &p, "Atalhos do teclado", |ui| {
+                for (k, what) in [
+                    ("Ctrl+K", "busca rápida, contas, timer e tarefas"),
+                    ("Ctrl+1 a 9", "vai direto para a aba"),
+                    ("F10", "modo relógio"),
+                    ("F11", "tela cheia"),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(k).monospace());
+                        theme::caption(ui, &p, what);
+                    });
+                }
             });
 
             let ui = &mut cols[1];

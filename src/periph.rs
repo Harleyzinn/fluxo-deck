@@ -523,6 +523,8 @@ pub fn gather() -> Snap {
     for d in devices.iter_mut().filter(|d| d.role == Role::Headset && d.pct.is_none() && d.source != "HeadsetControl") {
         if helper.is_none() {
             d.reason.push_str("; instale o HeadsetControl para tentar (veja o link abaixo)");
+        } else {
+            d.reason.push_str("; o HeadsetControl está instalado, mas não leu este headset");
         }
     }
     Snap { ready: true, devices, diag, at: Some(chrono::Local::now()), helper_found: helper.is_some() }

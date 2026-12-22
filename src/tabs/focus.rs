@@ -2,11 +2,14 @@
 //! Timers store absolute deadlines (`Instant`), never accumulated deltas.
 
 use super::Cx;
-use crate::store::Settings;
+use crate::store::{self, Settings};
 use crate::theme::{self, Palette};
-use chrono::Utc;
+use chrono::{Days, NaiveDate, Utc};
 use chrono_tz::Tz;
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, RichText, Ui, vec2};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,7 +56,42 @@ impl Clock {
     }
 }
 
+/// Minutes of finished pomodoro work per day.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FocusStats {
+    days: BTreeMap<NaiveDate, u32>,
+}
+
+impl FocusStats {
+    pub fn minutes(&self, day: NaiveDate) -> u32 {
+        self.days.get(&day).copied().unwrap_or(0)
+    }
+
+    fn add(&mut self, day: NaiveDate, min: u32) {
+        let d = self.days.entry(day).or_default();
+        *d = d.saturating_add(min);
+    }
+
+    /// Consecutive days with focus. Today only counts once something was done, but does not break it.
+    fn streak(&self, today: NaiveDate) -> u32 {
+        let mut n = u32::from(self.minutes(today) > 0);
+        let mut d = today;
+        while let Some(prev) = d.checked_sub_days(Days::new(1)).filter(|p| self.minutes(*p) > 0) {
+            n += 1;
+            d = prev;
+        }
+        n
+    }
+}
+
+pub fn fmt_minutes(m: u32) -> String {
+    if m >= 60 { format!("{}h {:02}min", m / 60, m % 60) } else { format!("{m} min") }
+}
+
 pub struct FocusState {
+    pub stats: FocusStats,
+    stats_path: Option<PathBuf>,
     pub phase: Phase,
     pub pomo: Clock,
     /// completed work sessions in the current cycle
@@ -71,6 +109,8 @@ pub struct FocusState {
 impl Default for FocusState {
     fn default() -> Self {
         Self {
+            stats: FocusStats::default(),
+            stats_path: None,
             phase: Phase::Work,
             pomo: Clock::Idle,
             done: 0,
@@ -91,6 +131,21 @@ fn mins(m: u32) -> Duration {
 }
 
 impl FocusState {
+    pub fn load(path: PathBuf) -> (Self, Option<String>) {
+        let l = store::load_or_default::<FocusStats>(&path);
+        (Self { stats: l.value, stats_path: Some(path), ..Self::default() }, l.warning)
+    }
+
+    pub fn toggle_pomodoro(&mut self, s: &Settings) {
+        self.pomo.toggle(self.phase_len(s), Instant::now());
+    }
+
+    /// Replaces any running countdown.
+    pub fn start_timer(&mut self, d: Duration) {
+        let secs = d.as_secs().min(599 * 60 + 59) as u32;
+        (self.timer_min, self.timer_sec) = (secs / 60, secs % 60);
+        self.timer = Clock::Running { end: Instant::now() + self.timer_len() };
+    }
     fn phase_len(&self, s: &Settings) -> Duration {
         mins(match self.phase {
             Phase::Work => s.pomo_work,
@@ -130,6 +185,14 @@ impl FocusState {
             && now >= end
         {
             self.alert = Some(format!("{} terminou", self.phase.label()));
+            if self.phase == Phase::Work {
+                self.stats.add(chrono::Local::now().date_naive(), s.pomo_work);
+                if let Some(path) = &self.stats_path
+                    && let Err(e) = store::save_atomic(path, &self.stats)
+                {
+                    store::log_line(&format!("focus stats: {e}"));
+                }
+            }
             self.advance_phase(s);
             fired = true;
         }
@@ -176,7 +239,7 @@ impl FocusState {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(theme::big(cx.now.format("%H:%M:%S").to_string(), 84.0, p.text));
-                    ui.label(RichText::new(cx.now.format("%A, %d/%m/%Y").to_string()).color(p.muted));
+                    ui.label(RichText::new(theme::fmt_date(&cx.now)).color(p.muted));
                 });
                 ui.add_space(24.0);
                 ui.vertical(|ui| self.world_clocks(ui, &p, s, settings_dirty));
@@ -260,6 +323,50 @@ impl FocusState {
                     }
                 });
             });
+            ui.add_space(4.0);
+            self.stats_card(ui, &p, cx.now.date_naive());
+        });
+    }
+
+    /// Bars for the last 14 days.
+    fn stats_card(&self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
+        theme::titled_card(ui, p, "Foco nos últimos 14 dias", |ui| {
+            let days: Vec<(NaiveDate, u32)> = (0..14u64)
+                .rev()
+                .filter_map(|i| today.checked_sub_days(Days::new(i)))
+                .map(|d| (d, self.stats.minutes(d)))
+                .collect();
+            let total: u32 = days.iter().map(|d| d.1).sum();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("hoje {}", fmt_minutes(self.stats.minutes(today)))).strong());
+                theme::caption(
+                    ui,
+                    p,
+                    format!("14 dias: {} · sequência: {} dia(s)", fmt_minutes(total), self.stats.streak(today)),
+                );
+            });
+            let top = days.iter().map(|d| d.1).max().unwrap_or(0).max(1) as f32;
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.0), egui::Sense::hover());
+            let w = rect.width() / days.len().max(1) as f32;
+            for (i, (day, min)) in days.iter().enumerate() {
+                let slot = egui::Rect::from_min_size(rect.min + vec2(i as f32 * w, 0.0), vec2(w, rect.height()));
+                // empty days keep a 2 px stub so the row still reads as 14 days
+                let h = (rect.height() * *min as f32 / top).max(2.0);
+                let bar = egui::Rect::from_min_max(
+                    egui::pos2(slot.left() + 2.0, slot.bottom() - h),
+                    slot.max - vec2(2.0, 0.0),
+                );
+                let col = if *day == today { p.accent } else { p.muted };
+                ui.painter().rect_filled(bar, 2, if *min == 0 { p.border } else { col });
+                ui.interact(slot, ui.scope_id().with(("focus_day", i)), egui::Sense::hover()).on_hover_text(format!(
+                    "{}: {}",
+                    day.format("%d/%m"),
+                    fmt_minutes(*min)
+                ));
+            }
+            if total == 0 {
+                theme::caption(ui, p, "Termine um pomodoro para começar o histórico.");
+            }
         });
     }
 
@@ -315,4 +422,50 @@ impl FocusState {
 
 fn ceil_secs(d: Duration) -> u64 {
     d.as_secs() + u64::from(d.subsec_nanos() > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, d).expect("date")
+    }
+
+    #[test]
+    fn streak_survives_an_empty_today_but_not_a_gap() {
+        let mut s = FocusStats::default();
+        assert_eq!(s.streak(day(22)), 0);
+        for d in [18, 20, 21] {
+            s.add(day(d), 25);
+        }
+        assert_eq!(s.streak(day(22)), 2);
+        s.add(day(22), 25);
+        s.add(day(22), 25);
+        assert_eq!(s.streak(day(22)), 3);
+        assert_eq!(s.minutes(day(22)), 50);
+        let back: FocusStats = serde_json::from_str(&serde_json::to_string(&s).expect("json")).expect("parse");
+        assert_eq!(back.streak(day(22)), 3);
+    }
+
+    #[test]
+    fn finished_work_is_recorded_and_skipped_work_is_not() {
+        let set = Settings::default();
+        let mut f = FocusState::default();
+        let now = Instant::now();
+        f.toggle_pomodoro(&set);
+        assert!(f.tick(now + mins(set.pomo_work) + Duration::from_secs(1), &set));
+        assert_eq!(f.stats.days.values().sum::<u32>(), set.pomo_work);
+        f.advance_phase(&set); // skip the break
+        f.advance_phase(&set); // skip the work session
+        assert_eq!(f.stats.days.values().sum::<u32>(), set.pomo_work);
+    }
+
+    #[test]
+    fn command_timer_runs_for_the_requested_time() {
+        let mut f = FocusState::default();
+        f.start_timer(Duration::from_secs(90));
+        assert_eq!((f.timer_min, f.timer_sec), (1, 30));
+        assert!(f.next_deadline(Instant::now()).is_some_and(|d| d.as_secs() >= 88));
+    }
 }

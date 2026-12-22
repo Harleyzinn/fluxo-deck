@@ -32,6 +32,11 @@ impl NotesState {
         self.data.tasks.iter().filter(|t| !t.done)
     }
 
+    pub fn add_task(&mut self, text: &str) {
+        self.data.tasks.push(Task { text: text.to_string(), done: false });
+        self.touch();
+    }
+
     fn touch(&mut self) {
         self.dirty_since.get_or_insert_with(Instant::now);
     }

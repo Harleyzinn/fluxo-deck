@@ -2,6 +2,7 @@
 
 mod agenda;
 mod app;
+mod command;
 mod disk;
 mod hw;
 mod media;
@@ -14,6 +15,7 @@ mod theme;
 mod tools;
 mod update;
 mod weather;
+mod win;
 
 use eframe::egui;
 
@@ -38,6 +40,10 @@ fn desktop() -> Option<([f32; 4], usize)> {
 
 fn main() -> eframe::Result {
     install_panic_hook();
+    let wait = std::time::Duration::from_secs(if update::post_update_flag() { 10 } else { 0 });
+    if !win::claim_single_instance(wait) {
+        return Ok(());
+    }
     let dir = store::data_dir();
     let loaded = store::load_or_default::<store::Settings>(&dir.join("settings.json"));
     let mut settings = loaded.value;

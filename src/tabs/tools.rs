@@ -66,6 +66,14 @@ impl ToolsState {
         self.ping.stop();
     }
 
+    pub fn launcher_names(&self) -> Vec<String> {
+        self.launchers.items.iter().map(|l| l.name.clone()).collect()
+    }
+
+    pub fn launch(&self, i: usize) -> Result<(), String> {
+        self.launchers.items.get(i).map_or(Ok(()), launcher::launch)
+    }
+
     fn save_cfg(&mut self) {
         if let Err(e) = store::save_atomic(&self.cfg_path, &self.cfg) {
             self.msg = Some(format!("Falha ao salvar: {e}"));

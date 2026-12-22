@@ -5,12 +5,20 @@ Visual 100% preto e branco, um único `.exe`, sem instalador.
 
 ## Recursos
 
-- **Home**: relógio, resumo do sistema, tarefas e mini visualizador da rede neural.
+- **Home**: cartões com relógio, sistema, clima, cotações, tarefas, mídia e mais; escolha quais aparecem em Config.
+- **Busca rápida (Ctrl+K)**: abre abas e atalhos, faz contas (`12*3`), inicia timers (`timer 10`) e cria tarefas (`tarefa comprar pão`).
+- **Modo relógio (F10)**: relógio na janela toda; pode abrir sozinho quando o PC fica parado.
 - **Sistema**: CPU, memória, disco, rede, processos e temperaturas em tempo real.
 - **Neural**: rede neural treinando ao vivo (mapa de decisão, pesos, curvas de perda).
-- **Foco**: cronômetro, temporizador e Pomodoro com notificação do Windows.
+- **Hardware** e **Periféricos**: GPU, bateria do notebook e de mouse/headset sem fio (quando o aparelho informa).
+- **Mídia**: controla o que está tocando no Windows.
+- **Clima** (Open-Meteo) e **Cotações** (AwesomeAPI): moedas e cripto em reais, gráfico de 30 dias e conversor.
+- **Agenda**: calendário, lembretes, importação de `.ics` e hábitos.
+- **Disco**: mapa do que ocupa espaço, com WizTree se estiver instalado.
+- **Ferramentas**: atalhos, histórico da área de transferência e latência.
+- **Foco**: cronômetro, temporizador e Pomodoro com notificação do Windows e histórico de 14 dias.
 - **Notas**: tarefas e bloco de notas salvos automaticamente.
-- **Config**: escala da UI, janela (tela cheia em um monitor, sempre no topo), intervalo do monitor e atualizações.
+- **Config**: iniciar com o Windows, escala da UI, janela (tela cheia em um monitor, sempre no topo), intervalo do monitor e atualizações.
 
 > Capturas de tela: _em breve_ (`docs/screenshots/`).
 

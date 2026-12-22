@@ -103,14 +103,62 @@ pub fn apply(ctx: &egui::Context, s: &Settings) {
         st.spacing.button_padding = vec2(10.0, 5.0);
         st.spacing.interact_size.y = 24.0;
         st.text_styles = [
-            (TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional)),
-            (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(22.0, semibold())),
+            (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
             (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
         ]
         .into();
     });
+}
+
+/// Titles and card captions.
+pub fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+/// Large numerals (Segoe digits all have the same width, so clocks do not jitter).
+pub fn light() -> FontFamily {
+    FontFamily::Name("light".into())
+}
+
+/// Use Segoe UI (shipped with Windows) as the main font; egui's built-in fonts stay as fallback
+/// for glyphs it lacks. Nothing is bundled, so a missing file just keeps the default look.
+pub fn install_fonts(ctx: &egui::Context) {
+    let dir =
+        std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts");
+    let mut fonts = egui::FontDefinitions::default();
+    let mut load = |name: &str, file: &str| match std::fs::read(dir.join(file)) {
+        Ok(b) => {
+            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(b)));
+            true
+        }
+        Err(_) => false,
+    };
+    let (regular, semi, thin) =
+        (load("segoe", "segoeui.ttf"), load("segoe-semi", "seguisb.ttf"), load("segoe-light", "segoeuisl.ttf"));
+    let (sym, mono) = (load("segoe-sym", "seguisym.ttf"), load("cascadia", "CascadiaMono.ttf"));
+    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+    if regular {
+        prop.insert(0, "segoe".into());
+    }
+    if sym {
+        prop.push("segoe-sym".into());
+    }
+    // egui panics on an unknown family, so both names are always bound, even with the files missing
+    let base = prop.clone();
+    for (family, file, found) in [(semibold(), "segoe-semi", semi), (light(), "segoe-light", thin)] {
+        let mut list = base.clone();
+        if found {
+            list.insert(0, file.into());
+        }
+        fonts.families.insert(family, list);
+    }
+    if mono {
+        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "cascadia".into());
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn lighten(c: Color32, by: u8) -> Color32 {
@@ -131,7 +179,7 @@ pub fn card<R>(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// Card with a small muted caption on top.
 pub fn titled_card<R>(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     card(ui, p, |ui| {
-        ui.label(RichText::new(title.to_uppercase()).small().color(p.muted).strong());
+        ui.label(RichText::new(title.to_uppercase()).small().family(semibold()).color(p.muted));
         ui.add_space(2.0);
         add(ui)
     })
@@ -142,7 +190,7 @@ pub fn caption(ui: &mut Ui, p: &Palette, text: impl Into<String>) {
 }
 
 pub fn big(text: impl Into<String>, size: f32, color: Color32) -> RichText {
-    RichText::new(text.into()).size(size).color(color).monospace()
+    RichText::new(text.into()).size(size).color(color).family(light())
 }
 
 /// Horizontal progress bar (frac 0..1).
@@ -212,6 +260,13 @@ pub fn fmt_uptime(secs: u64) -> String {
     if d > 0 { format!("{d}d {h:02}h {m:02}m") } else { format!("{h}h {m:02}m") }
 }
 
+/// "terça, 22/12/2026"
+pub fn fmt_date(d: &chrono::DateTime<chrono::Local>) -> String {
+    let dia = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+        [chrono::Datelike::weekday(d).num_days_from_monday() as usize];
+    format!("{dia}, {}", d.format("%d/%m/%Y"))
+}
+
 pub fn fmt_clock(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
@@ -246,6 +301,7 @@ pub enum Icon {
     Play,
     Chip,
     Mouse,
+    Trend,
 }
 
 /// Draw `icon` centred on `c`, fitting a square of half-size `r`.
@@ -336,6 +392,10 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
         }
         Icon::Play => {
             p.add(Shape::convex_polygon(vec![pt(-0.55, -0.8), pt(0.8, 0.0), pt(-0.55, 0.8)], col, Stroke::NONE));
+        }
+        Icon::Trend => {
+            p.add(Shape::line(vec![pt(-0.95, 0.6), pt(-0.3, -0.1), pt(0.15, 0.3), pt(0.95, -0.6)], s));
+            p.add(Shape::line(vec![pt(0.4, -0.6), pt(0.95, -0.6), pt(0.95, -0.05)], s));
         }
         Icon::Mouse => {
             p.rect_stroke(rect(-0.5, -0.95, 0.5, 0.95), 5, s, egui::StrokeKind::Inside);

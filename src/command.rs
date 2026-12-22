@@ -1,0 +1,341 @@
+//! Ctrl+K command box: jump to tabs, open launchers, add tasks, start timers, quick maths.
+
+use crate::tabs::Tab;
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Key, Modifiers, RichText, vec2};
+use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Go(Tab),
+    Launch(usize),
+    AddTask(String),
+    Timer(Duration),
+    TogglePomodoro,
+    ClockMode,
+    Copy(String),
+}
+
+#[derive(Default)]
+pub struct CommandBox {
+    pub open: bool,
+    query: String,
+    sel: usize,
+}
+
+const MAX_ROWS: usize = 9;
+
+/// Lowercase without Portuguese accents, so "midia" finds "Mídia".
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'ê' | 'è' => 'e',
+            'í' | 'ì' => 'i',
+            'ó' | 'ô' | 'õ' | 'ò' | 'ö' => 'o',
+            'ú' | 'ü' | 'ù' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
+}
+
+/// "10" / "10m" -> minutes, "90s" -> seconds, "1h" -> hours, "1:30" -> min:sec. Max 10 h.
+fn parse_duration(s: &str) -> Option<Duration> {
+    let s = s.trim().to_lowercase();
+    let secs = if let Some((m, sec)) = s.split_once(':') {
+        let sec: u64 = sec.parse().ok().filter(|v| *v < 60)?;
+        m.parse::<u64>().ok()?.checked_mul(60)?.checked_add(sec)?
+    } else {
+        let (num, mul) = match s.strip_suffix("min").or_else(|| s.strip_suffix('m')) {
+            Some(n) => (n, 60),
+            None => match (s.strip_suffix('s'), s.strip_suffix('h')) {
+                (Some(n), _) => (n, 1),
+                (_, Some(n)) => (n, 3600),
+                _ => (s.as_str(), 60),
+            },
+        };
+        num.trim().parse::<u64>().ok()?.checked_mul(mul)?
+    };
+    (1..=36_000).contains(&secs).then(|| Duration::from_secs(secs))
+}
+
+/// Basic calculator: + - * / % ^ and parentheses; accepts a decimal comma.
+/// None when it is not a complete expression with at least one operator.
+pub fn calc(src: &str) -> Option<f64> {
+    struct P<'a> {
+        s: &'a [u8],
+        i: usize,
+        ops: u32,
+        depth: u32,
+    }
+    impl P<'_> {
+        fn peek(&mut self) -> Option<u8> {
+            while self.s.get(self.i) == Some(&b' ') {
+                self.i += 1;
+            }
+            self.s.get(self.i).copied()
+        }
+        fn sum(&mut self) -> Option<f64> {
+            let mut v = self.product()?;
+            while let Some(op @ (b'+' | b'-')) = self.peek() {
+                self.i += 1;
+                self.ops += 1;
+                let r = self.product()?;
+                v = if op == b'+' { v + r } else { v - r };
+            }
+            Some(v)
+        }
+        fn product(&mut self) -> Option<f64> {
+            let mut v = self.unary()?;
+            while let Some(op @ (b'*' | b'x' | b'/' | b'%')) = self.peek() {
+                self.i += 1;
+                self.ops += 1;
+                let r = self.unary()?;
+                v = match op {
+                    b'/' => v / r,
+                    b'%' => v % r,
+                    _ => v * r,
+                };
+            }
+            Some(v)
+        }
+        /// Every recursion goes through here, so the depth cap protects the stack.
+        fn unary(&mut self) -> Option<f64> {
+            self.depth += 1;
+            if self.depth > 64 {
+                return None;
+            }
+            let v = if self.peek() == Some(b'-') {
+                self.i += 1;
+                -self.unary()?
+            } else {
+                let base = self.atom()?;
+                if self.peek() == Some(b'^') {
+                    self.i += 1;
+                    self.ops += 1;
+                    base.powf(self.unary()?)
+                } else {
+                    base
+                }
+            };
+            self.depth -= 1;
+            Some(v)
+        }
+        fn atom(&mut self) -> Option<f64> {
+            if self.peek()? == b'(' {
+                self.i += 1;
+                let v = self.sum()?;
+                if self.peek()? != b')' {
+                    return None;
+                }
+                self.i += 1;
+                return Some(v);
+            }
+            let start = self.i;
+            while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == b'.') {
+                self.i += 1;
+            }
+            std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok()
+        }
+    }
+    let text = src.trim().trim_start_matches('=').replace(',', ".").to_lowercase();
+    let mut p = P { s: text.as_bytes(), i: 0, ops: 0, depth: 0 };
+    let v = p.sum()?;
+    (p.peek().is_none() && p.ops > 0 && v.is_finite()).then_some(v)
+}
+
+fn fmt_number(v: f64) -> String {
+    if v != 0.0 && (v.abs() >= 1e15 || v.abs() < 1e-6) {
+        return format!("{v:e}").replace('.', ",");
+    }
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.replace('.', ",") }
+}
+
+/// Rows for a query, best first.
+fn matches(query: &str, launchers: &[String]) -> Vec<(String, Action)> {
+    let raw = query.trim();
+    let q = fold(raw);
+    let mut out = Vec::new();
+    if let Some(v) = calc(raw) {
+        let r = fmt_number(v);
+        out.push((format!("= {r}   (copiar)"), Action::Copy(r)));
+    }
+    if let Some((word, rest)) = raw.split_once(' ') {
+        let (word, rest) = (fold(word), rest.trim());
+        if word == "timer"
+            && let Some(d) = parse_duration(rest)
+        {
+            out.push((format!("Iniciar timer de {}", theme::fmt_clock(d.as_secs())), Action::Timer(d)));
+        }
+        if (word == "tarefa" || word == "+") && !rest.is_empty() {
+            out.push((format!("Nova tarefa: {rest}"), Action::AddTask(rest.to_string())));
+        }
+    }
+    let all = Tab::ALL
+        .into_iter()
+        .map(|t| (format!("Ir para {}", t.label()), Action::Go(t)))
+        .chain([
+            ("Iniciar / pausar pomodoro".to_string(), Action::TogglePomodoro),
+            ("Modo relógio".to_string(), Action::ClockMode),
+        ])
+        .chain(launchers.iter().enumerate().map(|(i, n)| (format!("Abrir {n}"), Action::Launch(i))));
+    out.extend(all.filter(|(label, _)| q.split_whitespace().all(|w| fold(label).contains(w))));
+    out.truncate(MAX_ROWS);
+    out
+}
+
+impl CommandBox {
+    pub fn toggle(&mut self) {
+        *self = Self { open: !self.open, ..Self::default() };
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, launchers: &[String]) -> Option<Action> {
+        if !self.open {
+            return None;
+        }
+        // taken before the text field sees them
+        let (up, down, enter) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::Enter),
+            )
+        });
+        let mut picked = None;
+        let modal = egui::Modal::new(egui::Id::unique("command_box")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Buscar aba ou atalho, 12*3, timer 10, tarefa comprar pão")
+                    .desired_width(f32::INFINITY),
+            );
+            r.request_focus();
+            if r.changed() {
+                self.sel = 0;
+            }
+            let rows = matches(&self.query, launchers);
+            let last = rows.len().saturating_sub(1);
+            if down {
+                self.sel = if self.sel >= last { 0 } else { self.sel + 1 };
+            }
+            if up {
+                self.sel = if self.sel == 0 { last } else { self.sel - 1 };
+            }
+            self.sel = self.sel.min(last);
+            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, (label, action)) in rows.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click());
+                let on = i == self.sel;
+                if on || resp.hovered() {
+                    ui.painter().rect_filled(rect, 7, p.accent.gamma_multiply(if on { 0.22 } else { 0.10 }));
+                }
+                let text = ui.painter().layout_no_wrap(
+                    label.clone(),
+                    egui::FontId::proportional(14.5),
+                    if on { p.text } else { p.muted },
+                );
+                let pos = rect.left_center() + vec2(12.0, -text.size().y / 2.0);
+                ui.painter().with_clip_rect(rect).galley(pos, text, p.text);
+                if resp.clicked() || (enter && on) {
+                    picked = Some(action.clone());
+                }
+            }
+            if rows.is_empty() {
+                ui.label(RichText::new("Nada encontrado.").color(p.muted));
+            }
+        });
+        if picked.is_some() || modal.should_close() {
+            self.open = false;
+        }
+        picked
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calculator() {
+        assert_eq!(calc("2+3*4"), Some(14.0));
+        assert_eq!(calc("(2+3)*4"), Some(20.0));
+        assert_eq!(calc("1,5 x 2"), Some(3.0));
+        assert_eq!(calc("-2^2"), Some(-4.0));
+        assert_eq!(calc("2^3^2"), Some(512.0));
+        assert_eq!(calc("= 10 % 4"), Some(2.0));
+        for bad in ["", "42", "1/0", "2+", "(1+2", "abc", "1 2", "2 + ação"] {
+            assert_eq!(calc(bad), None, "{bad}");
+        }
+        assert_eq!(calc(&("(".repeat(10_000) + "1")), None); // no stack overflow
+        assert_eq!(calc(&("-".repeat(10_000) + "1")), None);
+    }
+
+    #[test]
+    fn numbers_print_clean() {
+        assert_eq!(fmt_number(0.1 + 0.2), "0,3");
+        assert_eq!(fmt_number(1200.0), "1200");
+        assert_eq!(fmt_number(-0.0000000), "0");
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("10"), Some(Duration::from_secs(600)));
+        assert_eq!(parse_duration("90s"), Some(Duration::from_secs(90)));
+        assert_eq!(parse_duration("5 min"), Some(Duration::from_secs(300)));
+        assert_eq!(parse_duration("1:30"), Some(Duration::from_secs(90)));
+        assert_eq!(parse_duration("1h"), Some(Duration::from_secs(3600)));
+        for bad in ["0", "x", "1:75", "99h", "-3", "99999999999999999999"] {
+            assert_eq!(parse_duration(bad), None, "{bad}");
+        }
+    }
+
+    /// Real egui frames with synthetic keys: typing filters, arrows move, Enter picks, Esc closes.
+    #[test]
+    fn keyboard_drives_the_box() {
+        let ctx = egui::Context::default();
+        let pal = Palette::new(&crate::store::Settings::default());
+        let mut b = CommandBox::default();
+        b.toggle();
+        let frame = |b: &mut CommandBox, events: Vec<egui::Event>| {
+            let mut got = None;
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| got = got.take().or(b.show(ui.ctx(), &pal, &[])));
+            out.textures_delta.clear();
+            got
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut b, vec![]);
+        frame(&mut b, vec![]);
+        frame(&mut b, vec![egui::Event::Text("ir para".into())]);
+        assert_eq!(b.query, "ir para");
+        assert_eq!(frame(&mut b, vec![key(Key::ArrowDown)]), None);
+        assert_eq!(frame(&mut b, vec![key(Key::Enter)]), Some(Action::Go(Tab::ALL[1])));
+        assert!(!b.open);
+        b.toggle();
+        frame(&mut b, vec![]);
+        frame(&mut b, vec![key(Key::Escape)]);
+        assert!(!b.open && b.query.is_empty());
+    }
+
+    #[test]
+    fn query_finds_things() {
+        let l = vec!["Steam".to_string()];
+        assert_eq!(matches("midia", &l)[0].1, Action::Go(Tab::Media));
+        assert_eq!(matches("steam", &l)[0].1, Action::Launch(0));
+        assert_eq!(matches("timer 5", &l)[0].1, Action::Timer(Duration::from_secs(300)));
+        assert_eq!(matches("tarefa Comprar pão", &l)[0].1, Action::AddTask("Comprar pão".into()));
+        assert_eq!(matches("7*6", &l)[0].1, Action::Copy("42".into()));
+        assert!(matches("zzzz", &l).is_empty());
+    }
+}

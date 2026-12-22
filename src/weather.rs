@@ -9,10 +9,13 @@ pub const REFRESH: Duration = Duration::from_secs(15 * 60);
 
 /// Blocking GET with timeout and a 5 MB body cap (own thread only). Errors are plain text.
 pub fn http_get(url: &str) -> Result<String, String> {
-    use ureq::tls::{TlsConfig, TlsProvider};
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
+        // Windows' own certificate store: the bundled list rejects some valid servers
+        .tls_config(
+            TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build(),
+        )
         .build()
         .into();
     let mut resp = agent.get(url).call().map_err(|e| format!("rede: {e}"))?;

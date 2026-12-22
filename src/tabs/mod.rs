@@ -9,6 +9,7 @@ pub mod disk;
 pub mod focus;
 pub mod hardware;
 pub mod home;
+pub mod market;
 pub mod media;
 pub mod neural;
 pub mod notes;
@@ -32,11 +33,12 @@ pub enum Tab {
     Agenda,
     Disk,
     Tools,
+    Market,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 13] = [
+    pub const ALL: [Tab; 14] = [
         Tab::Home,
         Tab::System,
         Tab::Hardware,
@@ -49,6 +51,7 @@ impl Tab {
         Tab::Neural,
         Tab::Focus,
         Tab::Notes,
+        Tab::Market,
         Tab::Settings,
     ];
 
@@ -66,6 +69,7 @@ impl Tab {
             Tab::Agenda => "Agenda",
             Tab::Disk => "Disco",
             Tab::Tools => "Ferramentas",
+            Tab::Market => "Cotações",
             Tab::Settings => "Config",
         }
     }
@@ -84,6 +88,7 @@ impl Tab {
             Tab::Agenda => Icon::Calendar,
             Tab::Disk => Icon::Disk,
             Tab::Tools => Icon::Tools,
+            Tab::Market => Icon::Trend,
             Tab::Settings => Icon::Gear,
         }
     }

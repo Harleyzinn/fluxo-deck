@@ -126,6 +126,10 @@ pub struct Settings {
     pub nn: NnConfig,
     pub auto_update: bool,
     pub ignored_version: String,
+    /// Home cards the user turned off (keys from `tabs::home::CARDS`)
+    pub home_hidden: Vec<String>,
+    /// show the full-window clock after this many idle minutes (0 = never)
+    pub clock_after_min: u32,
 }
 
 impl Default for Settings {
@@ -150,6 +154,8 @@ impl Default for Settings {
             nn: NnConfig::default(),
             auto_update: true,
             ignored_version: String::new(),
+            home_hidden: Vec::new(),
+            clock_after_min: 0,
         }
     }
 }
@@ -162,6 +168,7 @@ impl Settings {
         self.pomo_short = self.pomo_short.clamp(1, 30);
         self.pomo_long = self.pomo_long.clamp(1, 60);
         self.pomo_cycles = self.pomo_cycles.clamp(2, 8);
+        self.clock_after_min = self.clock_after_min.min(120);
         self.accent = self.accent.min(crate::theme::ACCENTS.len() - 1);
         // hand-edited geometry: drop anything that could open an unusable window
         if self.window_size.is_some_and(|s| !s.iter().all(|v| v.is_finite() && (300.0..10000.0).contains(v))) {

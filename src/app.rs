@@ -5,7 +5,7 @@ use crate::store::{self, Settings};
 use crate::sysmon::{Sampler, SysSnapshot};
 use crate::tabs::media::MediaState;
 use crate::tabs::{
-    self, Cx, Tab, agenda::AgendaState, focus::FocusState, neural::NeuralState, notes::NotesState,
+    self, Cx, Tab, agenda::AgendaState, focus::FocusState, market::MarketState, neural::NeuralState, notes::NotesState,
     weather::WeatherState,
 };
 use crate::theme::{self, Palette};
@@ -32,6 +32,11 @@ pub struct DeckApp {
     hw: HwSampler,
     periph: crate::periph::PeriphSampler,
     weather: WeatherState,
+    market: MarketState,
+    command: crate::command::CommandBox,
+    /// full-window clock; Some(true) = opened by idleness, so any input closes it
+    clock: Option<bool>,
+    autostart: bool,
     agenda: AgendaState,
     disk: tabs::disk::DiskState,
     tools: tabs::tools::ToolsState,
@@ -54,11 +59,16 @@ impl DeckApp {
         let (agenda, w) =
             AgendaState::load(dir.join("agenda.json"), cc.egui_ctx.clone(), chrono::Local::now().date_naive());
         warnings.extend(w);
+        let (market, w) = MarketState::load(dir.join("quotes.json"), cc.egui_ctx.clone());
+        warnings.extend(w);
+        let (focus, w) = FocusState::load(dir.join("focus.json"));
+        warnings.extend(w);
         settings.sanitize();
         let (disk, w) = tabs::disk::DiskState::new();
         warnings.extend(w);
         let (tools, w) = tabs::tools::ToolsState::new(&cc.egui_ctx);
         warnings.extend(w);
+        theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, &settings);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sampler = Sampler::start(cc.egui_ctx.clone(), settings.refresh_ms);
@@ -73,9 +83,13 @@ impl DeckApp {
             tab: Tab::from_index(settings.last_tab),
             snap: sampler.latest(),
             sampler,
-            focus: FocusState::default(),
+            focus,
             notes,
             weather,
+            market,
+            command: Default::default(),
+            clock: None,
+            autostart: crate::win::autostart(),
             agenda,
             neural: NeuralState::new(&cc.egui_ctx, settings.nn.clone()),
             media: MediaState::new(&cc.egui_ctx),
@@ -176,7 +190,7 @@ impl DeckApp {
                         rect.left_center() + vec2(14.0, 0.0),
                         Align2::LEFT_CENTER,
                         "FLUXO DECK",
-                        egui::FontId::proportional(13.0),
+                        egui::FontId::new(13.0, theme::semibold()),
                         pal.text,
                     );
                     let buttons = [
@@ -239,8 +253,118 @@ impl DeckApp {
         }
     }
 
+    /// Tab whose data is really on screen: the clock hides them all, so samplers rest as on Foco.
+    fn visible_tab(&self) -> Tab {
+        if self.clock.is_some() { Tab::Focus } else { self.tab }
+    }
+
+    /// Open the clock after the configured idle time; close it on the next input if we opened it.
+    fn track_idle(&mut self, ctx: &egui::Context) {
+        let after = Duration::from_secs(u64::from(self.settings.clock_after_min) * 60);
+        if self.clock == Some(true) {
+            if crate::win::idle() < Duration::from_secs(2) {
+                self.clock = None;
+            }
+        } else if self.clock.is_none() && !after.is_zero() {
+            let left = after.saturating_sub(crate::win::idle());
+            if left.is_zero() {
+                self.clock = Some(true);
+                self.command.open = false;
+            } else {
+                ctx.request_repaint_after(left + Duration::from_millis(50));
+            }
+        }
+    }
+
+    fn alerts(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        if let Some(msg) = self.focus.alert.clone() {
+            Frame::new()
+                .fill(pal.warn.gamma_multiply(0.3))
+                .stroke(Stroke::new(1.5, pal.warn))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(msg.clone()).strong().color(pal.warn));
+                        if ui.button("Dispensar").clicked() {
+                            self.focus.alert = None;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        self.agenda.banner(ui, &pal);
+    }
+
+    /// Big clock on black. Drifts a little every minute so an OLED does not burn in.
+    fn clock_screen(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        egui::CentralPanel::default().frame(Frame::new().fill(Color32::BLACK).inner_margin(Margin::same(14))).show(
+            ui,
+            |ui| {
+                self.alerts(ui);
+                let rect = ui.available_rect_before_wrap();
+                let click = ui.interact(rect, ui.scope_id().with("clock_close"), Sense::click());
+                let now = chrono::Local::now();
+                let t = (now.timestamp() / 60) as f32;
+                let drift = vec2((t * 0.7).sin() * rect.width() * 0.05, (t * 1.1).cos() * rect.height() * 0.08);
+                let c = rect.center() + drift;
+                let size = (rect.width() * 0.2).min(rect.height() * 0.45);
+                let paint = |dy: f32, text: String, size: f32, family, col| {
+                    ui.painter().text(
+                        c + vec2(0.0, dy),
+                        Align2::CENTER_CENTER,
+                        text,
+                        egui::FontId::new(size, family),
+                        col,
+                    );
+                };
+                paint(-size * 0.2, now.format("%H:%M").to_string(), size, theme::light(), pal.text);
+                paint(size * 0.5, theme::fmt_date(&now), size * 0.13, egui::FontFamily::Proportional, pal.muted);
+                if let Some((name, left)) = self.focus.next_timer(Instant::now(), &self.settings) {
+                    let text = format!("{name} {}", theme::fmt_clock(left.as_secs() + 1));
+                    paint(size * 0.72, text, size * 0.13, theme::semibold(), pal.text);
+                }
+                if click.clicked() {
+                    self.clock = None;
+                }
+            },
+        );
+    }
+
+    fn run_command(&mut self, ctx: &egui::Context, a: crate::command::Action) -> Option<Tab> {
+        use crate::command::Action;
+        match a {
+            Action::Go(t) => return Some(t),
+            Action::Launch(i) => {
+                if let Err(e) = self.tools.launch(i) {
+                    self.say(e, true);
+                }
+            }
+            Action::AddTask(t) => {
+                self.notes.add_task(&t);
+                self.say(format!("Tarefa adicionada: {t}"), false);
+            }
+            Action::Timer(d) => {
+                self.focus.start_timer(d);
+                self.say(format!("Timer de {} iniciado", theme::fmt_clock(d.as_secs())), false);
+            }
+            Action::TogglePomodoro => {
+                self.focus.toggle_pomodoro(&self.settings);
+                self.say("Pomodoro alternado", false);
+            }
+            Action::ClockMode => self.clock = Some(false),
+            Action::Copy(t) => {
+                self.say(format!("Copiado: {t}"), false);
+                ctx.copy_text(t);
+            }
+        }
+        None
+    }
+
     fn schedule_repaints(&self, ctx: &egui::Context, minimized: bool) {
-        let tab = self.tab;
+        let tab = self.visible_tab();
         let stats_visible = tab == Tab::System;
         self.sampler.set_level(if minimized {
             0
@@ -277,7 +401,7 @@ impl DeckApp {
         if secs_visible {
             // wake right after the next whole second so the clock never lags
             let ms = 1000 - u64::from(chrono::Timelike::nanosecond(&chrono::Local::now()) / 1_000_000 % 1000);
-            let fast = tab == Tab::Focus && self.focus.stopwatch_running();
+            let fast = tab == Tab::Focus && self.clock.is_none() && self.focus.stopwatch_running();
             ctx.request_repaint_after(Duration::from_millis(if fast { 50 } else { ms + 15 }));
         }
         if stats_visible {
@@ -328,7 +452,7 @@ impl eframe::App for DeckApp {
         }
 
         // worker trains/repaints at 30 Hz on Neural, 10 Hz (mini viewer) on Home, sleeps elsewhere
-        let nn_ms = match (self.tab, minimized) {
+        let nn_ms = match (self.visible_tab(), minimized) {
             (Tab::Neural, false) => 33,
             (Tab::Home, false) => 100,
             _ => 0,
@@ -342,7 +466,7 @@ impl eframe::App for DeckApp {
         self.weather.poll();
         self.agenda.poll();
         self.agenda.tick(chrono::Local::now(), self.settings.notify_windows);
-        for e in [self.weather.flush(), self.agenda.flush(false)].into_iter().flatten() {
+        for e in [self.weather.flush(), self.agenda.flush(false), self.market.poll()].into_iter().flatten() {
             self.say(e, true);
         }
         if let Some(e) = self.notes.flush(false) {
@@ -357,7 +481,15 @@ impl eframe::App for DeckApp {
 
         self.track_window(ctx);
         let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
-        if f11 || (esc && self.fullscreen) {
+        if !minimized {
+            self.track_idle(ctx);
+        }
+        // Esc closes whatever is on top first; only then does it leave fullscreen
+        let overlay = self.command.open || self.clock.is_some();
+        if esc && !self.command.open {
+            self.clock = None;
+        }
+        if f11 || (esc && self.fullscreen && !overlay) {
             let target = if f11 { !self.fullscreen } else { false };
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(target));
         }
@@ -371,7 +503,35 @@ impl eframe::App for DeckApp {
         let mut goto = None;
         let mut quit = false;
 
+        // before any widget: a focused text field would take Ctrl+K for itself
+        let (toggle_cmd, toggle_clock, digit) = ctx.input_mut(|i| {
+            use egui::{Key, Modifiers};
+            const KEYS: [Key; 9] =
+                [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+            (
+                i.consume_key(Modifiers::CTRL, Key::K),
+                i.consume_key(Modifiers::NONE, Key::F10),
+                KEYS.iter().position(|k| i.consume_key(Modifiers::CTRL, *k)),
+            )
+        });
+        if toggle_clock {
+            self.clock = if self.clock.is_some() { None } else { Some(false) };
+            self.command.open = false;
+        }
+        if toggle_cmd {
+            self.clock = None;
+            self.command.toggle();
+        }
+        if let Some(i) = digit {
+            self.clock = None;
+            goto = Some(Tab::from_index(i));
+        }
+
         self.window_chrome(&ctx, ui);
+        if self.clock.is_some() {
+            self.clock_screen(ui);
+            return;
+        }
 
         egui::Panel::left("nav")
             .exact_size(150.0)
@@ -380,10 +540,12 @@ impl eframe::App for DeckApp {
             .frame(Frame::new().fill(pal.panel).inner_margin(Margin::same(10)))
             .show(ui, |ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("FLUXO DECK").size(16.5).strong().color(pal.accent));
-                theme::caption(ui, &pal, "painel pessoal");
-                ui.add_space(14.0);
-                let nav_h = (ui.available_height() - 78.0).max(120.0);
+                // the title bar already shows the name, except in fullscreen where it is hidden
+                if self.fullscreen {
+                    ui.label(RichText::new("FLUXO DECK").size(16.5).family(theme::semibold()).color(pal.accent));
+                    ui.add_space(8.0);
+                }
+                let nav_h = (ui.available_height() - 98.0).max(120.0);
                 egui::ScrollArea::vertical()
                     .max_height(nav_h)
                     .auto_shrink([false, true])
@@ -432,6 +594,12 @@ impl eframe::App for DeckApp {
                     } else {
                         theme::caption(ui, &pal, "F11: tela cheia");
                     }
+                    if ui
+                        .add(egui::Button::new(RichText::new("Buscar  Ctrl+K").small().color(pal.muted)).frame(false))
+                        .clicked()
+                    {
+                        self.command.toggle();
+                    }
                 });
             });
 
@@ -459,23 +627,7 @@ impl eframe::App for DeckApp {
             if crate::update::banner(ui, &pal, &mut self.updater, &mut self.settings) {
                 self.mark_settings();
             }
-            if let Some(msg) = self.focus.alert.clone() {
-                Frame::new()
-                    .fill(pal.warn.gamma_multiply(0.3))
-                    .stroke(Stroke::new(1.5, pal.warn))
-                    .corner_radius(10)
-                    .inner_margin(Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(msg.clone()).strong().color(pal.warn));
-                            if ui.button("Dispensar").clicked() {
-                                self.focus.alert = None;
-                            }
-                        });
-                    });
-                ui.add_space(6.0);
-            }
-            self.agenda.banner(ui, &pal);
+            self.alerts(ui);
             match self.tab {
                 Tab::Home => {
                     let hw = self.hw.latest();
@@ -488,6 +640,7 @@ impl eframe::App for DeckApp {
                         media: &mut self.media,
                         hw: &hw,
                         weather: &self.weather,
+                        market: &self.market,
                         agenda: &mut self.agenda,
                         tools: &self.tools,
                         periph: &periph,
@@ -520,6 +673,7 @@ impl eframe::App for DeckApp {
                 }
                 Tab::Weather => self.weather.show(ui, &cx),
                 Tab::Agenda => self.agenda.show(ui, &cx),
+                Tab::Market => self.market.show(ui, &cx),
                 Tab::Disk => self.disk.show(ui, &cx),
                 Tab::Tools => self.tools.show(ui, &cx),
                 Tab::Settings => {
@@ -530,11 +684,24 @@ impl eframe::App for DeckApp {
                         &mut self.scale_draft,
                         &self.data_dir,
                         &mut self.updater,
+                        &mut self.autostart,
                     );
                 }
             }
         });
 
+        if self.command.open
+            && let Some(a) = self.command.show(&ctx, &pal, &self.tools.launcher_names())
+            && let Some(t) = self.run_command(&ctx, a)
+        {
+            goto = Some(t);
+        }
+        if ch.autostart
+            && let Err(e) = crate::win::set_autostart(self.autostart)
+        {
+            self.autostart = crate::win::autostart();
+            self.say(format!("Não consegui mudar o início automático: {e}"), true);
+        }
         if let Some(t) = goto {
             self.tab = t;
             self.settings.last_tab = t.index();
@@ -583,6 +750,7 @@ impl eframe::App for DeckApp {
         self.tools.stop();
         let _ = self.notes.flush(true);
         self.weather.stop();
+        self.market.stop();
         self.agenda.stop();
         self.settings.nn = self.neural.cfg.clone();
         let _ = store::save_atomic(&self.settings_path, &self.settings);
