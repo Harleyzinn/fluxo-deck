@@ -10,10 +10,11 @@ egui_plot = "0.39.0"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network", "component"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-chrono = { version = "0.4.46", features = ["clock"] }
+chrono = { version = "0.4.46", features = ["clock", "serde"] }
 chrono-tz = "0.10.4"
 directories = "6.0.0"
 notify-rust = { version = "4.19.1", default-features = false }
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }

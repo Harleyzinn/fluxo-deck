@@ -232,6 +232,8 @@ pub enum Icon {
     Clock,
     Note,
     Gear,
+    Cloud,
+    Calendar,
     Up,
     Down,
     Trash,
@@ -283,6 +285,13 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
                 let d = vec2(a.cos(), a.sin()) * r;
                 line(c + d * 0.72, c + d * 1.0);
             }
+        }
+        Icon::Cloud => crate::tabs::weather::draw_weather(p, c, r, crate::weather::Kind::Cloud, col, col),
+        Icon::Calendar => {
+            p.rect_stroke(rect(-0.85, -0.7, 0.85, 0.9), 1, s, egui::StrokeKind::Inside);
+            line(pt(-0.85, -0.2), pt(0.85, -0.2));
+            line(pt(-0.4, -0.95), pt(-0.4, -0.5));
+            line(pt(0.4, -0.95), pt(0.4, -0.5));
         }
         Icon::Up => {
             p.add(Shape::convex_polygon(vec![pt(0.0, -0.6), pt(0.7, 0.5), pt(-0.7, 0.5)], col, Stroke::NONE));

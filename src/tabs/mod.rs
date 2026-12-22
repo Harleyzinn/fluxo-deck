@@ -4,12 +4,14 @@ use crate::sysmon::SysSnapshot;
 use crate::theme::{Icon, Palette};
 use std::sync::Arc;
 
+pub mod agenda;
 pub mod focus;
 pub mod home;
 pub mod neural;
 pub mod notes;
 pub mod settings;
 pub mod system;
+pub mod weather;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -18,11 +20,14 @@ pub enum Tab {
     Neural,
     Focus,
     Notes,
+    Weather,
+    Agenda,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [Tab::Home, Tab::System, Tab::Neural, Tab::Focus, Tab::Notes, Tab::Settings];
+    pub const ALL: [Tab; 8] =
+        [Tab::Home, Tab::System, Tab::Neural, Tab::Focus, Tab::Notes, Tab::Weather, Tab::Agenda, Tab::Settings];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -31,6 +36,8 @@ impl Tab {
             Tab::Neural => "Neural",
             Tab::Focus => "Foco",
             Tab::Notes => "Notas",
+            Tab::Weather => "Clima",
+            Tab::Agenda => "Agenda",
             Tab::Settings => "Config",
         }
     }
@@ -42,6 +49,8 @@ impl Tab {
             Tab::Neural => Icon::Neuron,
             Tab::Focus => Icon::Clock,
             Tab::Notes => Icon::Note,
+            Tab::Weather => Icon::Cloud,
+            Tab::Agenda => Icon::Calendar,
             Tab::Settings => Icon::Gear,
         }
     }
