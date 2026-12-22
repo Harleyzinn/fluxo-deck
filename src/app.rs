@@ -38,6 +38,7 @@ pub struct DeckApp {
     scale_draft: f32,
     fullscreen: bool,
     data_dir: String,
+    updater: crate::update::Updater,
 }
 
 impl DeckApp {
@@ -58,6 +59,7 @@ impl DeckApp {
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sampler = Sampler::start(cc.egui_ctx.clone(), settings.refresh_ms);
         let status = warnings.into_iter().next().map(|w| (w, Instant::now() + Duration::from_secs(20), true));
+        let status = if crate::update::post_update_flag() { Some((format!("Atualizado para v{}", crate::update::VERSION), Instant::now() + STATUS_TTL, false)) } else { status };
         Self {
             pal: Palette::new(&settings),
             tab: Tab::from_index(settings.last_tab),
@@ -78,6 +80,7 @@ impl DeckApp {
             scale_draft: settings.ui_scale,
             fullscreen: settings.monitor.is_some(),
             data_dir: dir.display().to_string(),
+            updater: crate::update::Updater::new(cc.egui_ctx.clone()),
             settings,
         }
     }
@@ -296,6 +299,10 @@ impl eframe::App for DeckApp {
             _ => 0,
         };
         self.neural.sync(nn_ms);
+        self.updater.tick(self.settings.auto_update);
+        if self.updater.restarting() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
 
         self.weather.poll();
         self.agenda.poll();
@@ -373,6 +380,7 @@ impl eframe::App for DeckApp {
                     if ui.add(egui::Button::new(RichText::new("Sair").color(pal.muted)).frame(false)).clicked() {
                         quit = true;
                     }
+                    theme::caption(ui, &pal, format!("v{}", crate::update::VERSION));
                     if self.fullscreen {
                         theme::caption(ui, &pal, "F11 / Esc: janela");
                     } else {
@@ -402,6 +410,9 @@ impl eframe::App for DeckApp {
         let mut ch = tabs::settings::Changes::default();
 
         egui::CentralPanel::default().frame(Frame::new().fill(pal.bg).inner_margin(Margin::same(14))).show(ui, |ui| {
+            if crate::update::banner(ui, &pal, &mut self.updater, &mut self.settings) {
+                self.mark_settings();
+            }
             if let Some(msg) = self.focus.alert.clone() {
                 Frame::new()
                     .fill(pal.warn.gamma_multiply(0.3))
@@ -441,7 +452,7 @@ impl eframe::App for DeckApp {
                 Tab::Disk => self.disk.show(ui, &cx),
                 Tab::Tools => self.tools.show(ui, &cx),
                 Tab::Settings => {
-                    ch = tabs::settings::show(ui, &cx, &mut self.settings, &mut self.scale_draft, &self.data_dir);
+                    ch = tabs::settings::show(ui, &cx, &mut self.settings, &mut self.scale_draft, &self.data_dir, &mut self.updater);
                 }
             }
         });

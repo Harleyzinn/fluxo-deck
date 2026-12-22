@@ -12,6 +12,7 @@ mod tabs;
 mod theme;
 mod weather;
 mod tools;
+mod update;
 
 use eframe::egui;
 

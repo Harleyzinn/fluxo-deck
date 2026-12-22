@@ -121,6 +121,8 @@ pub struct Settings {
     /// native Windows toast when a timer/pomodoro finishes
     pub notify_windows: bool,
     pub nn: NnConfig,
+    pub auto_update: bool,
+    pub ignored_version: String,
 }
 
 impl Default for Settings {
@@ -142,6 +144,8 @@ impl Default for Settings {
             last_tab: 0,
             notify_windows: true,
             nn: NnConfig::default(),
+            auto_update: true,
+            ignored_version: String::new(),
         }
     }
 }

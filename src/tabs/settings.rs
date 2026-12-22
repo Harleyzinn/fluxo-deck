@@ -16,7 +16,7 @@ pub struct Changes {
     pub any: bool,
 }
 
-pub fn show(ui: &mut Ui, cx: &Cx, s: &mut Settings, scale_draft: &mut f32, data_dir: &str) -> Changes {
+pub fn show(ui: &mut Ui, cx: &Cx, s: &mut Settings, scale_draft: &mut f32, data_dir: &str, upd: &mut crate::update::Updater) -> Changes {
     let p = cx.pal;
     let mut ch = Changes::default();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -85,6 +85,8 @@ pub fn show(ui: &mut Ui, cx: &Cx, s: &mut Settings, scale_draft: &mut f32, data_
                 ch.any |= ui.add(egui::Slider::new(&mut s.pomo_cycles, 2..=8).text("sessões até a pausa longa")).changed();
                 ch.any |= ui.checkbox(&mut s.notify_windows, "Notificação do Windows").changed();
             });
+            ui.add_space(4.0);
+            ch.any |= crate::update::card(ui, &p, upd, s);
             ui.add_space(4.0);
             theme::titled_card(ui, &p, "Dados", |ui| {
                 theme::caption(ui, &p, "Notas, tarefas e configurações ficam em:");
