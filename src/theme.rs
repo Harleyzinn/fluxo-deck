@@ -245,6 +245,7 @@ pub enum Icon {
     Close,
     Play,
     Chip,
+    Mouse,
 }
 
 /// Draw `icon` centred on `c`, fitting a square of half-size `r`.
@@ -335,6 +336,11 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
         }
         Icon::Play => {
             p.add(Shape::convex_polygon(vec![pt(-0.55, -0.8), pt(0.8, 0.0), pt(-0.55, 0.8)], col, Stroke::NONE));
+        }
+        Icon::Mouse => {
+            p.rect_stroke(rect(-0.5, -0.95, 0.5, 0.95), 5, s, egui::StrokeKind::Inside);
+            line(pt(0.0, -0.95), pt(0.0, -0.2));
+            line(pt(-0.5, -0.2), pt(0.5, -0.2));
         }
         Icon::Chip => {
             p.rect_stroke(rect(-0.55, -0.55, 0.55, 0.55), 1, s, egui::StrokeKind::Inside);

@@ -3,6 +3,7 @@
 mod agenda;
 mod app;
 mod hw;
+mod periph;
 mod media;
 mod disk;
 mod nn;
