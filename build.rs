@@ -85,9 +85,9 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ico_path.to_str().expect("utf8 path"))
-            .set("ProductName", "Deck")
-            .set("FileDescription", "Deck")
-            .set("InternalName", "deck");
+            .set("ProductName", "Fluxo Deck")
+            .set("FileDescription", "Fluxo Deck")
+            .set("InternalName", "fluxo-deck");
         if let Err(e) = res.compile() {
             // fail loudly: a silent missing icon/version is worse than a visible build error
             panic!("winresource failed (needs rc.exe from the Windows SDK): {e}");

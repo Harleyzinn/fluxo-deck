@@ -3,13 +3,35 @@
 use super::Cx;
 use super::focus::FocusState;
 use super::neural::NeuralState;
+use super::agenda::AgendaState;
+use super::media::MediaState;
 use super::notes::NotesState;
+use super::weather::WeatherState;
+use super::{Tab, disk, hardware};
+use crate::hw::HwSnap;
 use crate::store::Settings;
+use super::tools::ToolsState;
 use crate::theme;
 use eframe::egui::{self, RichText, Sense, Ui, vec2};
 use std::time::Instant;
 
-pub fn show(ui: &mut Ui, cx: &Cx, focus: &FocusState, notes: &NotesState, neural: &mut NeuralState, s: &Settings) {
+/// Everything Home needs from the other tabs (cards live next to their modules).
+pub struct HomeData<'a> {
+    pub focus: &'a FocusState,
+    pub notes: &'a NotesState,
+    pub neural: &'a mut NeuralState,
+    pub settings: &'a Settings,
+    pub media: &'a mut MediaState,
+    pub hw: &'a HwSnap,
+    pub weather: &'a WeatherState,
+    pub agenda: &'a mut AgendaState,
+    pub tools: &'a ToolsState,
+}
+
+/// Returns the tab to open when a card asks for it.
+pub fn show(ui: &mut Ui, cx: &Cx, d: HomeData<'_>) -> Option<Tab> {
+    let HomeData { focus, notes, neural, settings: s, media, hw, weather, agenda, tools } = d;
+    let mut open = None;
     let p = cx.pal;
     let sys = &cx.sys;
     neural.refresh_texture(ui.ctx());
@@ -80,20 +102,26 @@ pub fn show(ui: &mut Ui, cx: &Cx, focus: &FocusState, notes: &NotesState, neural
                     });
                 });
             });
-            theme::titled_card(&mut c[1], &p, "Discos", |ui| {
-                if sys.disks.is_empty() {
-                    theme::caption(ui, &p, "coletando…");
-                }
-                for d in sys.disks.iter().take(5) {
-                    let used = d.total.saturating_sub(d.avail);
-                    let u = crate::sysmon::pct(used, d.total);
-                    ui.horizontal(|ui| {
-                        ui.label(&d.label);
-                        theme::caption(ui, &p, format!("{u:.0}%"));
-                    });
-                    theme::hbar(ui, &p, u / 100.0, p.gauge(u), 6.0);
-                }
-            });
+            if disk::disk_card(&mut c[1], cx) {
+                open = Some(Tab::Disk);
+            }
         });
+        ui.add_space(4.0);
+        ui.columns(3, |c| {
+            media.home_card(&mut c[0], cx);
+            hardware::gpu_card(&mut c[1], cx, hw);
+            tools.ping_card(&mut c[2], cx);
+        });
+        ui.add_space(4.0);
+        ui.columns(3, |c| {
+            weather.weather_card(&mut c[0], &p);
+            agenda.next_events_card(&mut c[1], &p, cx.now);
+            agenda.habits_card(&mut c[2], &p, cx.now.date_naive());
+        });
+        if hw.battery.is_some() {
+            ui.add_space(4.0);
+            ui.columns(3, |c| hardware::battery_card(&mut c[0], cx, hw));
+        }
     });
+    open
 }

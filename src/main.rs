@@ -52,7 +52,7 @@ fn main() -> eframe::Result {
     }
     let size = settings.window_size.unwrap_or([1280.0, 760.0]);
     let mut vb = egui::ViewportBuilder::default()
-        .with_title("Deck")
+        .with_title("Fluxo Deck")
         .with_icon(egui::IconData { rgba: include_bytes!(concat!(env!("OUT_DIR"), "/icon64.rgba")).to_vec(), width: 64, height: 64 })
         .with_inner_size(size)
         .with_min_inner_size([900.0, 600.0])

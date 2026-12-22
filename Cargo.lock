@@ -443,32 +443,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deck"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "csv",
- "directories",
- "eframe",
- "egui_plot",
- "image",
- "notify-rust",
- "nvml-wrapper",
- "open",
- "png",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "sysinfo",
- "ureq",
- "windows 0.101.0",
- "windows-sys 0.61.2",
- "winresource",
-]
-
-[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -807,6 +781,32 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "fluxo-deck"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "csv",
+ "directories",
+ "eframe",
+ "egui_plot",
+ "image",
+ "notify-rust",
+ "nvml-wrapper",
+ "open",
+ "png",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "ureq",
+ "windows 0.101.0",
+ "windows-sys 0.61.2",
+ "winresource",
 ]
 
 [[package]]

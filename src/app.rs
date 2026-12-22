@@ -166,7 +166,7 @@ impl DeckApp {
                     ui.painter().text(
                         rect.left_center() + vec2(14.0, 0.0),
                         Align2::LEFT_CENTER,
-                        "DECK",
+                        "FLUXO DECK",
                         egui::FontId::proportional(13.0),
                         pal.text,
                     );
@@ -285,7 +285,7 @@ impl eframe::App for DeckApp {
             {
                 // own thread: the toast call can block; failure only goes to crash.log
                 std::thread::spawn(move || {
-                    if let Err(e) = notify_rust::Notification::new().summary("Deck").body(&msg).show() {
+                    if let Err(e) = notify_rust::Notification::new().summary("Fluxo Deck").body(&msg).show() {
                         store::log_line(&format!("toast failed: {e}"));
                     }
                 });
@@ -339,18 +339,24 @@ impl eframe::App for DeckApp {
         self.window_chrome(&ctx, ui);
 
         egui::Panel::left("nav")
-            .exact_size(132.0)
+            .exact_size(150.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new().fill(pal.panel).inner_margin(Margin::same(10)))
             .show(ui, |ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("DECK").size(20.0).strong().color(pal.accent));
+                ui.label(RichText::new("FLUXO DECK").size(16.5).strong().color(pal.accent));
                 theme::caption(ui, &pal, "painel pessoal");
                 ui.add_space(14.0);
+                let nav_h = (ui.available_height() - 78.0).max(120.0);
+                egui::ScrollArea::vertical()
+                    .max_height(nav_h)
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
                 for t in Tab::ALL {
                     let sel = self.tab == t;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                     let bg = if sel {
                         pal.accent.gamma_multiply(0.22)
                     } else if resp.hovered() {
@@ -376,6 +382,7 @@ impl eframe::App for DeckApp {
                         goto = Some(t);
                     }
                 }
+                    });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     if ui.add(egui::Button::new(RichText::new("Sair").color(pal.muted)).frame(false)).clicked() {
                         quit = true;
@@ -431,7 +438,23 @@ impl eframe::App for DeckApp {
             }
             self.agenda.banner(ui, &pal);
             match self.tab {
-                Tab::Home => tabs::home::show(ui, &cx, &self.focus, &self.notes, &mut self.neural, &self.settings),
+                Tab::Home => {
+                    let hw = self.hw.latest();
+                    let data = tabs::home::HomeData {
+                        focus: &self.focus,
+                        notes: &self.notes,
+                        neural: &mut self.neural,
+                        settings: &self.settings,
+                        media: &mut self.media,
+                        hw: &hw,
+                        weather: &self.weather,
+                        agenda: &mut self.agenda,
+                        tools: &self.tools,
+                    };
+                    if let Some(t) = tabs::home::show(ui, &cx, data) {
+                        goto = Some(t);
+                    }
+                }
                 Tab::System => tabs::system::show(ui, &cx),
                 Tab::Neural => {
                     if let Some(cfg) = self.neural.show(ui, &cx) {
