@@ -2,18 +2,18 @@
 
 mod agenda;
 mod app;
-mod hw;
-mod periph;
-mod media;
 mod disk;
+mod hw;
+mod media;
 mod nn;
+mod periph;
 mod store;
 mod sysmon;
 mod tabs;
 mod theme;
-mod weather;
 mod tools;
 mod update;
+mod weather;
 
 use eframe::egui;
 
@@ -54,7 +54,11 @@ fn main() -> eframe::Result {
     let size = settings.window_size.unwrap_or([1280.0, 760.0]);
     let mut vb = egui::ViewportBuilder::default()
         .with_title("Fluxo Deck")
-        .with_icon(egui::IconData { rgba: include_bytes!(concat!(env!("OUT_DIR"), "/icon64.rgba")).to_vec(), width: 64, height: 64 })
+        .with_icon(egui::IconData {
+            rgba: include_bytes!(concat!(env!("OUT_DIR"), "/icon64.rgba")).to_vec(),
+            width: 64,
+            height: 64,
+        })
         .with_inner_size(size)
         .with_min_inner_size([900.0, 600.0])
         .with_decorations(false);
@@ -69,9 +73,5 @@ fn main() -> eframe::Result {
         vb = vb.with_position(p);
     }
     let options = eframe::NativeOptions { viewport: vb, ..Default::default() };
-    eframe::run_native(
-        "Deck",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::DeckApp::new(cc, settings, warnings)))),
-    )
+    eframe::run_native("Deck", options, Box::new(move |cc| Ok(Box::new(app::DeckApp::new(cc, settings, warnings)))))
 }

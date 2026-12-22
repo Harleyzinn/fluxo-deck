@@ -64,7 +64,9 @@ fn wide(s: &str) -> Vec<u16> {
 /// Move to the Windows recycle bin (never a permanent delete: FOF_ALLOWUNDO, and the shell warns
 /// via FOF_WANTNUKEWARNING when it could not recycle).
 pub fn move_to_trash(path: &str) -> Result<(), String> {
-    use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFileOperationW, SHFILEOPSTRUCTW};
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
     if let Some(why) = trash_refusal(path, &protected_paths(), &exact_paths()) {
         return Err(why.into());
     }

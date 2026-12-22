@@ -312,7 +312,15 @@ fn stat(ui: &mut Ui, p: &Palette, label: &str, value: String, color: Color32) {
     ui.add_space(8.0);
 }
 
-fn curves(ui: &mut Ui, id: &str, h: f32, p: &Palette, train: Vec<[f64; 2]>, test: Vec<[f64; 2]>, y: Option<(f64, f64)>) {
+fn curves(
+    ui: &mut Ui,
+    id: &str,
+    h: f32,
+    p: &Palette,
+    train: Vec<[f64; 2]>,
+    test: Vec<[f64; 2]>,
+    y: Option<(f64, f64)>,
+) {
     let mut plot = Plot::new(id.to_string())
         .height(h)
         .allow_zoom(false)
@@ -429,9 +437,21 @@ fn paint_net(ui: &mut Ui, rect: Rect, p: &Palette, net: &Mlp, probe: [f64; 2]) -
             let ring = if c == 0 { p.muted } else { theme::diverging(net.bias(c - 1, i) / 2.0) };
             painter.circle_stroke(center, radius, Stroke::new(2.0, ring));
             if c == 0 {
-                painter.text(center, Align2::CENTER_CENTER, if i == 0 { "x" } else { "y" }, FontId::proportional(12.0), tc);
+                painter.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    if i == 0 { "x" } else { "y" },
+                    FontId::proportional(12.0),
+                    tc,
+                );
             } else if c == ncols - 1 {
-                painter.text(center, Align2::CENTER_CENTER, format!("{:.0}%", a * 100.0), FontId::proportional(10.0), tc);
+                painter.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    format!("{:.0}%", a * 100.0),
+                    FontId::proportional(10.0),
+                    tc,
+                );
                 painter.text(
                     center + vec2(0.0, radius + 10.0),
                     Align2::CENTER_CENTER,

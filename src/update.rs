@@ -18,12 +18,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const MIN_SIZE: u64 = 1 << 20;
 const MAX_SIZE: u64 = 200 << 20;
 /// Hosts a download may be redirected through (GitHub release assets).
-const HOSTS: [&str; 4] = [
-    "api.github.com",
-    "github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-];
+const HOSTS: [&str; 4] =
+    ["api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 
 // ---------- pure logic ----------
 
@@ -77,12 +73,7 @@ pub fn parse_digest(d: &str) -> Option<String> {
 
 /// `.sha256` file: "<hex>  name" (first 64 chars; tolerates BOM/whitespace).
 pub fn parse_sha_file(s: &str) -> Option<String> {
-    let h: String = s
-        .trim_start_matches('\u{feff}')
-        .trim_start()
-        .chars()
-        .take(64)
-        .collect();
+    let h: String = s.trim_start_matches('\u{feff}').trim_start().chars().take(64).collect();
     is_hex64(&h).then(|| h.to_ascii_lowercase())
 }
 
@@ -92,8 +83,7 @@ fn is_hex64(h: &str) -> bool {
 
 /// None = draft/prerelease/no matching asset/bad tag (stable channel only).
 pub fn parse_release(json: &str) -> Result<Option<Release>, String> {
-    let r: RawRelease =
-        serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
+    let r: RawRelease = serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
     if r.draft || r.prerelease {
         return Ok(None);
     }
@@ -111,11 +101,7 @@ pub fn parse_release(json: &str) -> Result<Option<Release>, String> {
         url: a.browser_download_url.clone(),
         size: a.size,
         digest: a.digest.as_deref().and_then(parse_digest),
-        sha_url: r
-            .assets
-            .iter()
-            .find(|a| a.name == sha_name)
-            .map(|a| a.browser_download_url.clone()),
+        sha_url: r.assets.iter().find(|a| a.name == sha_name).map(|a| a.browser_download_url.clone()),
     }))
 }
 
@@ -170,11 +156,7 @@ pub fn replace(
 /// (running exe, exe.new, exe.old): derived from the real file name, whatever it is called.
 fn paths() -> std::io::Result<(PathBuf, PathBuf, PathBuf)> {
     let exe = std::env::current_exe()?;
-    Ok((
-        exe.clone(),
-        exe.with_extension("exe.new"),
-        exe.with_extension("exe.old"),
-    ))
+    Ok((exe.clone(), exe.with_extension("exe.new"), exe.with_extension("exe.old")))
 }
 
 /// Startup housekeeping: a stale `.old`/`.new` from a previous update (ignored if still locked).
@@ -212,10 +194,7 @@ impl Net {
             .max_redirects(0) // followed by hand so every hop is checked
             .tls_config(tls)
             .build();
-        Self {
-            agent: cfg.into(),
-            dev,
-        }
+        Self { agent: cfg.into(), dev }
     }
 
     fn get(&self, url: &str, etag: Option<&str>) -> Result<Resp, String> {
@@ -224,10 +203,7 @@ impl Net {
             if !host_ok(&url, self.dev) {
                 return Err(format!("endereço não permitido: {url}"));
             }
-            let mut req = self
-                .agent
-                .get(&url)
-                .header("Accept", "application/vnd.github+json");
+            let mut req = self.agent.get(&url).header("Accept", "application/vnd.github+json");
             if let Some(e) = etag {
                 req = req.header("If-None-Match", e);
             }
@@ -256,15 +232,8 @@ impl Net {
             404 => return Err("nenhuma versão publicada ainda".into()),
             c => return Err(format!("GitHub respondeu {c}")),
         }
-        *etag = resp
-            .headers()
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("leitura: {e}"))?;
+        *etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(String::from);
+        let body = resp.body_mut().read_to_string().map_err(|e| format!("leitura: {e}"))?;
         parse_release(&body)
     }
 
@@ -277,12 +246,7 @@ impl Net {
     }
 
     /// Download + verify into `dest` (removed on any failure). `progress(done, total)`.
-    fn download(
-        &self,
-        rel: &Release,
-        dest: &Path,
-        progress: impl Fn(u64, u64),
-    ) -> Result<(), String> {
+    fn download(&self, rel: &Release, dest: &Path, progress: impl Fn(u64, u64)) -> Result<(), String> {
         let mut expected: Vec<String> = rel.digest.iter().cloned().collect();
         if let Some(u) = &rel.sha_url {
             expected.push(parse_sha_file(&self.text(u)?).ok_or("arquivo .sha256 inválido")?);
@@ -312,8 +276,7 @@ impl Net {
             return Err(format!("download: HTTP {}", resp.status().as_u16()));
         }
         let mut rd = resp.body_mut().as_reader();
-        let mut f = std::fs::File::create(dest)
-            .map_err(|e| format!("não consegui criar {}: {e}", dest.display()))?;
+        let mut f = std::fs::File::create(dest).map_err(|e| format!("não consegui criar {}: {e}", dest.display()))?;
         let (mut h, mut buf, mut done) = (Sha256::new(), vec![0u8; 64 * 1024], 0u64);
         let mut mz = false;
         loop {
@@ -337,21 +300,14 @@ impl Net {
             return Err("arquivo incompleto ou não é um executável".into());
         }
         let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if hashes_ok(&got, expected) {
-            Ok(())
-        } else {
-            Err("SHA-256 não confere: download descartado".into())
-        }
+        if hashes_ok(&got, expected) { Ok(()) } else { Err("SHA-256 não confere: download descartado".into()) }
     }
 }
 
 fn releases_url() -> (String, bool) {
     match std::env::var("DECK_UPDATE_URL") {
         Ok(u) if !u.is_empty() => (u, true),
-        _ => (
-            format!("https://api.github.com/repos/{REPO}/releases/latest"),
-            false,
-        ),
+        _ => (format!("https://api.github.com/repos/{REPO}/releases/latest"), false),
     }
 }
 
@@ -391,12 +347,7 @@ fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 impl Updater {
     pub fn new(ctx: egui::Context) -> Self {
         cleanup_stale();
-        Self {
-            sh: Arc::default(),
-            ctx,
-            snoozed: false,
-            started: None,
-        }
+        Self { sh: Arc::default(), ctx, snoozed: false, started: None }
     }
 
     /// Call every frame: runs the automatic check at startup and every 6 h.
@@ -428,9 +379,7 @@ impl Updater {
             s.etag = etag;
             match r {
                 Ok(Some(rel)) => {
-                    s.release = parse_version(VERSION)
-                        .is_some_and(|c| is_newer(&rel.version, &c))
-                        .then_some(rel)
+                    s.release = parse_version(VERSION).is_some_and(|c| is_newer(&rel.version, &c)).then_some(rel)
                 }
                 Ok(None) => {} // 304: keep what we had
                 Err(e) => s.error = Some(e),
@@ -458,15 +407,9 @@ impl Updater {
                     lock(&sh2).phase = Phase::Downloading(d, t);
                     ctx2.request_repaint();
                 })?;
-                let relaunch = |e: &Path| {
-                    std::process::Command::new(e)
-                        .arg("--post-update")
-                        .spawn()
-                        .map(drop)
-                };
-                replace(&exe, &new, &old, relaunch).map_err(|e| {
-                    format!("não consegui trocar o executável (pasta sem permissão?): {e}")
-                })
+                let relaunch = |e: &Path| std::process::Command::new(e).arg("--post-update").spawn().map(drop);
+                replace(&exe, &new, &old, relaunch)
+                    .map_err(|e| format!("não consegui trocar o executável (pasta sem permissão?): {e}"))
             })();
             let mut s = lock(&sh);
             match r {
@@ -490,26 +433,14 @@ impl Updater {
 
 fn excerpt(notes: &str) -> String {
     let t: String = notes.trim().chars().take(400).collect();
-    if notes.trim().chars().count() > 400 {
-        format!("{t}...")
-    } else {
-        t
-    }
+    if notes.trim().chars().count() > 400 { format!("{t}...") } else { t }
 }
 
 fn busy_bar(ui: &mut Ui, p: &Palette, phase: &Phase) {
     match phase {
         Phase::Downloading(d, t) => {
             theme::hbar(ui, p, *d as f32 / (*t).max(1) as f32, p.text, 6.0);
-            theme::caption(
-                ui,
-                p,
-                format!(
-                    "Baixando {} / {}",
-                    theme::fmt_bytes(*d),
-                    theme::fmt_bytes(*t)
-                ),
-            );
+            theme::caption(ui, p, format!("Baixando {} / {}", theme::fmt_bytes(*d), theme::fmt_bytes(*t)));
         }
         Phase::Checking => theme::caption(ui, p, "Verificando..."),
         Phase::Restarting => theme::caption(ui, p, "Reiniciando..."),
@@ -535,11 +466,8 @@ pub fn banner(ui: &mut Ui, p: &Palette, u: &mut Updater, s: &mut Settings) -> bo
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "Nova versão {} disponível",
-                        rel.tag.trim_start_matches(['v', 'V'])
-                    ))
-                    .strong(),
+                    RichText::new(format!("Nova versão {} disponível", rel.tag.trim_start_matches(['v', 'V'])))
+                        .strong(),
                 );
                 if phase == Phase::Idle {
                     if ui.button("Atualizar agora").clicked() {
@@ -568,12 +496,7 @@ pub fn banner(ui: &mut Ui, p: &Palette, u: &mut Updater, s: &mut Settings) -> bo
 pub fn card(ui: &mut Ui, p: &Palette, u: &mut Updater, s: &mut Settings) -> bool {
     let (phase, rel, last, err) = {
         let g = lock(&u.sh);
-        (
-            g.phase.clone(),
-            g.release.clone(),
-            g.last_check,
-            g.error.clone(),
-        )
+        (g.phase.clone(), g.release.clone(), g.last_check, g.error.clone())
     };
     let mut changed = false;
     theme::titled_card(ui, p, "Atualizações", |ui| {
@@ -586,14 +509,9 @@ pub fn card(ui: &mut Ui, p: &Palette, u: &mut Updater, s: &mut Settings) -> bool
                 None => "Ainda não verificado".into(),
             },
         );
-        changed |= ui
-            .checkbox(&mut s.auto_update, "Verificar automaticamente")
-            .changed();
+        changed |= ui.checkbox(&mut s.auto_update, "Verificar automaticamente").changed();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(phase == Phase::Idle, egui::Button::new("Verificar agora"))
-                .clicked()
-            {
+            if ui.add_enabled(phase == Phase::Idle, egui::Button::new("Verificar agora")).clicked() {
                 u.check();
             }
             if rel.is_some() && phase == Phase::Idle && ui.button("Atualizar agora").clicked() {
@@ -606,9 +524,7 @@ pub fn card(ui: &mut Ui, p: &Palette, u: &mut Updater, s: &mut Settings) -> bool
                 ui.label(RichText::new(format!("Disponível: {}", r.tag)).strong());
                 theme::caption(ui, p, excerpt(&r.notes));
             }
-            None if last.is_some() && err.is_none() => {
-                theme::caption(ui, p, "Você está na versão mais recente.")
-            }
+            None if last.is_some() && err.is_none() => theme::caption(ui, p, "Você está na versão mais recente."),
             None => {}
         }
         if let Some(e) = err {
@@ -655,18 +571,9 @@ mod tests {
         assert_eq!(r.version, v("0.2.0"));
         assert_eq!(r.url, "https://github.com/x/e");
         assert_eq!(r.sha_url.as_deref(), Some("https://github.com/x/s"));
-        assert_eq!(
-            r.digest.as_deref(),
-            Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
-        );
-        assert_eq!(
-            parse_release(&j.replace("\"prerelease\":false", "\"prerelease\":true")),
-            Ok(None)
-        );
-        assert_eq!(
-            parse_release(&j.replace(&format!("\"{ASSET}\""), "\"other.exe\"")),
-            Ok(None)
-        );
+        assert_eq!(r.digest.as_deref(), Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"));
+        assert_eq!(parse_release(&j.replace("\"prerelease\":false", "\"prerelease\":true")), Ok(None));
+        assert_eq!(parse_release(&j.replace(&format!("\"{ASSET}\""), "\"other.exe\"")), Ok(None));
         assert!(parse_release("nope").is_err());
     }
 
@@ -736,11 +643,7 @@ mod tests {
                 let mut line = String::new();
                 BufReader::new(&s).read_line(&mut line).ok();
                 let path = line.split_whitespace().nth(1).unwrap_or("/");
-                let body = routes
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, b)| b.clone())
-                    .unwrap_or_default();
+                let body = routes.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone()).unwrap_or_default();
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"t1\"\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -755,10 +658,7 @@ mod tests {
     fn end_to_end_against_local_server() {
         let mut exe = b"MZ".to_vec();
         exe.extend(std::iter::repeat_n(7u8, MIN_SIZE as usize));
-        let hash: String = Sha256::digest(&exe)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hash: String = Sha256::digest(&exe).iter().map(|b| format!("{b:02x}")).collect();
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
         let json = format!(
@@ -777,10 +677,7 @@ mod tests {
         );
         let net = Net::new(true);
         let mut etag = None;
-        let rel = net
-            .latest(&format!("{base}/rel"), &mut etag)
-            .expect("latest")
-            .expect("release");
+        let rel = net.latest(&format!("{base}/rel"), &mut etag).expect("latest").expect("release");
         assert_eq!(etag.as_deref(), Some("\"t1\""));
         assert!(is_newer(&rel.version, &v(VERSION)));
         let d = tmp("e2e");

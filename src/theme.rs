@@ -360,7 +360,13 @@ pub fn icon_button(ui: &mut Ui, p: &Palette, icon: Icon, enabled: bool) -> egui:
     if enabled && resp.hovered() {
         ui.painter().rect_filled(rect, 4, p.card);
     }
-    let col = if !enabled { p.border } else if resp.hovered() { p.text } else { p.muted };
+    let col = if !enabled {
+        p.border
+    } else if resp.hovered() {
+        p.text
+    } else {
+        p.muted
+    };
     draw_icon(ui.painter(), rect.center(), 6.0, icon, col);
     resp
 }

@@ -29,7 +29,11 @@ pub fn show(ui: &mut Ui, cx: &Cx) {
                     ui.label(theme::big(format!("{:.0}%", s.cpu), 40.0, p.gauge(s.cpu)));
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&s.cpu_brand).color(p.muted));
-                        theme::caption(ui, &p, format!("{} núcleos lógicos · {} processos", s.per_core.len(), s.n_procs));
+                        theme::caption(
+                            ui,
+                            &p,
+                            format!("{} núcleos lógicos · {} processos", s.per_core.len(), s.n_procs),
+                        );
                     });
                 });
                 theme::sparkline(ui, &p, &s.cpu_hist, vec2(ui.available_width(), 64.0), p.gauge(s.cpu), Some(100.0));

@@ -16,7 +16,14 @@ pub struct Changes {
     pub any: bool,
 }
 
-pub fn show(ui: &mut Ui, cx: &Cx, s: &mut Settings, scale_draft: &mut f32, data_dir: &str, upd: &mut crate::update::Updater) -> Changes {
+pub fn show(
+    ui: &mut Ui,
+    cx: &Cx,
+    s: &mut Settings,
+    scale_draft: &mut f32,
+    data_dir: &str,
+    upd: &mut crate::update::Updater,
+) -> Changes {
     let p = cx.pal;
     let mut ch = Changes::default();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -27,8 +34,12 @@ pub fn show(ui: &mut Ui, cx: &Cx, s: &mut Settings, scale_draft: &mut f32, data_
                 ui.horizontal(|ui| {
                     for (i, (name, col)) in ACCENTS.iter().enumerate() {
                         let sel = s.accent == i;
-                        let b = egui::Button::new(RichText::new(*name).color(if sel { egui::Color32::BLACK } else { *col }))
-                            .fill(if sel { *col } else { p.card });
+                        let b = egui::Button::new(RichText::new(*name).color(if sel {
+                            egui::Color32::BLACK
+                        } else {
+                            *col
+                        }))
+                        .fill(if sel { *col } else { p.card });
                         if ui.add(b).clicked() && !sel {
                             s.accent = i;
                             ch.theme = true;
@@ -74,15 +85,19 @@ pub fn show(ui: &mut Ui, cx: &Cx, s: &mut Settings, scale_draft: &mut f32, data_
 
             let ui = &mut cols[1];
             theme::titled_card(ui, &p, "Atualização", |ui| {
-                let r = ui.add(egui::Slider::new(&mut s.refresh_ms, 500..=5000).suffix(" ms").text("intervalo do monitor"));
+                let r =
+                    ui.add(egui::Slider::new(&mut s.refresh_ms, 500..=5000).suffix(" ms").text("intervalo do monitor"));
                 ch.refresh |= r.changed();
             });
             ui.add_space(4.0);
             theme::titled_card(ui, &p, "Pomodoro", |ui| {
                 ch.any |= ui.add(egui::Slider::new(&mut s.pomo_work, 1..=120).suffix(" min").text("foco")).changed();
-                ch.any |= ui.add(egui::Slider::new(&mut s.pomo_short, 1..=30).suffix(" min").text("pausa curta")).changed();
-                ch.any |= ui.add(egui::Slider::new(&mut s.pomo_long, 1..=60).suffix(" min").text("pausa longa")).changed();
-                ch.any |= ui.add(egui::Slider::new(&mut s.pomo_cycles, 2..=8).text("sessões até a pausa longa")).changed();
+                ch.any |=
+                    ui.add(egui::Slider::new(&mut s.pomo_short, 1..=30).suffix(" min").text("pausa curta")).changed();
+                ch.any |=
+                    ui.add(egui::Slider::new(&mut s.pomo_long, 1..=60).suffix(" min").text("pausa longa")).changed();
+                ch.any |=
+                    ui.add(egui::Slider::new(&mut s.pomo_cycles, 2..=8).text("sessões até a pausa longa")).changed();
                 ch.any |= ui.checkbox(&mut s.notify_windows, "Notificação do Windows").changed();
             });
             ui.add_space(4.0);

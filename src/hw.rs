@@ -297,7 +297,8 @@ mod tests {
 
     #[test]
     fn pdh_mapping() {
-        let e = [it("pid_1_luid_0_engtype_3D", 30.0), it("pid_2_luid_0_engtype_3D", 15.5), it("pid_1_engtype_Copy", 90.0)];
+        let e =
+            [it("pid_1_luid_0_engtype_3D", 30.0), it("pid_2_luid_0_engtype_3D", 15.5), it("pid_1_engtype_Copy", 90.0)];
         assert_eq!(pdh_util(&e), 45.5);
         assert_eq!(pdh_util(&[it("engtype_3D", 400.0)]), 100.0);
         assert_eq!(pdh_util(&[it("engtype_3D", f64::NAN)]), 0.0);

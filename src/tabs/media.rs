@@ -3,7 +3,9 @@
 use super::Cx;
 use crate::media::{MediaSnap, MediaWorker, Track, seek_target};
 use crate::theme::{self, Palette};
-use eframe::egui::{self, Color32, ColorImage, Rect, RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui, vec2};
+use eframe::egui::{
+    self, Color32, ColorImage, Rect, RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui, vec2,
+};
 
 pub struct MediaState {
     worker: MediaWorker,
@@ -218,4 +220,3 @@ fn glyph_button(ui: &mut Ui, p: &Palette, g: Glyph) -> egui::Response {
     }
     resp
 }
-

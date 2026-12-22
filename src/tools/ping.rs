@@ -95,7 +95,11 @@ pub fn stats(s: &VecDeque<Option<f32>>) -> Option<Stats> {
     if ok.is_empty() {
         return Some(Stats { last, loss, min: 0.0, avg: 0.0, max: 0.0, jitter: 0.0 });
     }
-    let jitter = if ok.len() > 1 { ok.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / (ok.len() - 1) as f32 } else { 0.0 };
+    let jitter = if ok.len() > 1 {
+        ok.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / (ok.len() - 1) as f32
+    } else {
+        0.0
+    };
     Some(Stats {
         last,
         loss,
@@ -121,7 +125,16 @@ fn echo(h: windows_sys::Win32::Foundation::HANDLE, addr: u32) -> Option<f32> {
     let mut buf = [0u64; 64]; // 8-byte aligned reply buffer (>= reply struct + payload + 8)
     // SAFETY: buffers are valid for the sizes passed; handle comes from IcmpCreateFile.
     let n = unsafe {
-        IcmpSendEcho(h, addr, payload.as_ptr().cast(), payload.len() as u16, std::ptr::null(), buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, TIMEOUT_MS)
+        IcmpSendEcho(
+            h,
+            addr,
+            payload.as_ptr().cast(),
+            payload.len() as u16,
+            std::ptr::null(),
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as u32,
+            TIMEOUT_MS,
+        )
     };
     if n == 0 {
         return None;

@@ -127,20 +127,21 @@ impl FocusState {
     pub fn tick(&mut self, now: Instant, s: &Settings) -> bool {
         let mut fired = false;
         if let Clock::Running { end } = self.pomo
-            && now >= end {
-                self.alert = Some(format!("{} terminou", self.phase.label()));
-                self.advance_phase(s);
-                fired = true;
-            }
+            && now >= end
+        {
+            self.alert = Some(format!("{} terminou", self.phase.label()));
+            self.advance_phase(s);
+            fired = true;
+        }
         if let Clock::Running { end } = self.timer
-            && now >= end {
-                self.alert = Some("Timer terminou".into());
-                self.timer = Clock::Idle;
-                fired = true;
-            }
+            && now >= end
+        {
+            self.alert = Some("Timer terminou".into());
+            self.timer = Clock::Idle;
+            fired = true;
+        }
         fired
     }
-
 
     /// Time until the earliest running countdown ends.
     pub fn next_deadline(&self, now: Instant) -> Option<Duration> {
@@ -272,7 +273,9 @@ impl FocusState {
                     Ok(tz) => {
                         let t = utc.with_timezone(&tz);
                         ui.label(theme::big(t.format("%H:%M").to_string(), 20.0, p.text));
-                        ui.label(RichText::new(name.rsplit('/').next().unwrap_or(name).replace('_', " ")).color(p.muted));
+                        ui.label(
+                            RichText::new(name.rsplit('/').next().unwrap_or(name).replace('_', " ")).color(p.muted),
+                        );
                     }
                     Err(_) => {
                         ui.label(RichText::new(format!("{name} (inválido)")).color(p.danger));

@@ -95,7 +95,8 @@ pub fn run_export(exe: &Path, root: &str, csv_path: &Path, admin: bool, cancel: 
         csv_path.display(),
         u8::from(admin)
     );
-    let (verb, file, params) = (wide(if admin { "runas" } else { "open" }), wide(&exe.display().to_string()), wide(&params));
+    let (verb, file, params) =
+        (wide(if admin { "runas" } else { "open" }), wide(&exe.display().to_string()), wide(&params));
     // SAFETY: zeroed SHELLEXECUTEINFOW is a valid "all null" value; the wide buffers outlive the call.
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;

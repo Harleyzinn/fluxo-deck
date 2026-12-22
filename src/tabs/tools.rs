@@ -81,7 +81,11 @@ impl ToolsState {
     pub fn show(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
         ui.horizontal(|ui| {
-            for (s, name) in [(Section::Launchers, "Atalhos"), (Section::Clipboard, "Área de transferência"), (Section::Ping, "Latência")] {
+            for (s, name) in [
+                (Section::Launchers, "Atalhos"),
+                (Section::Clipboard, "Área de transferência"),
+                (Section::Ping, "Latência"),
+            ] {
                 ui.selectable_value(&mut self.section, s, name);
             }
             if let Some(m) = &self.msg {
@@ -114,8 +118,15 @@ impl ToolsState {
                 );
                 ui.checkbox(&mut self.edit.admin, "Administrador");
                 let ok = !self.edit.name.trim().is_empty() && !self.edit.target.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new(if self.editing.is_some() { "Salvar" } else { "Adicionar" })).clicked() {
-                    let l = Launcher { name: self.edit.name.trim().into(), target: self.edit.target.trim().into(), admin: self.edit.admin };
+                if ui
+                    .add_enabled(ok, egui::Button::new(if self.editing.is_some() { "Salvar" } else { "Adicionar" }))
+                    .clicked()
+                {
+                    let l = Launcher {
+                        name: self.edit.name.trim().into(),
+                        target: self.edit.target.trim().into(),
+                        admin: self.edit.admin,
+                    };
                     match self.editing.take() {
                         Some(i) if i < self.launchers.items.len() => self.launchers.items[i] = l,
                         _ => self.launchers.items.push(l),
@@ -188,7 +199,11 @@ impl ToolsState {
                     self.clip.shared.edit(|l| l.retain(|e| e.pinned));
                 }
             });
-            theme::caption(ui, p, "Senhas de gerenciadores (formatos marcados como sensíveis) nunca são guardadas. Imagens aparecem só como tamanho.");
+            theme::caption(
+                ui,
+                p,
+                "Senhas de gerenciadores (formatos marcados como sensíveis) nunca são guardadas. Imagens aparecem só como tamanho.",
+            );
             ui.add_space(6.0);
             let q = self.search.to_lowercase();
             let items: Vec<(usize, Entry)> = self.clip.shared.items().into_iter().enumerate().collect();
@@ -198,10 +213,16 @@ impl ToolsState {
             let mut shown = 0;
             for (i, e) in &pinned {
                 let (text, label) = match &e.kind {
-                    Kind::Text(t) => (Some(t), t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(110).collect::<String>()),
+                    Kind::Text(t) => (
+                        Some(t),
+                        t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(110).collect::<String>(),
+                    ),
                     Kind::Image { w, h, .. } => (None, format!("[imagem {w}x{h}]")),
                 };
-                if !q.is_empty() && !label.to_lowercase().contains(&q) && !text.is_some_and(|t| t.to_lowercase().contains(&q)) {
+                if !q.is_empty()
+                    && !label.to_lowercase().contains(&q)
+                    && !text.is_some_and(|t| t.to_lowercase().contains(&q))
+                {
                     continue;
                 }
                 shown += 1;
@@ -215,7 +236,11 @@ impl ToolsState {
                         t = t.strong();
                     }
                     if text.is_some() {
-                        if ui.add(egui::Label::new(t).sense(egui::Sense::click()).truncate()).on_hover_text("Clique para copiar de volta").clicked() {
+                        if ui
+                            .add(egui::Label::new(t).sense(egui::Sense::click()).truncate())
+                            .on_hover_text("Clique para copiar de volta")
+                            .clicked()
+                        {
                             copy = text.cloned();
                         }
                     } else {
@@ -268,11 +293,17 @@ impl ToolsState {
                         remove = Some(i);
                     }
                 }
-                let r = ui.add(egui::TextEdit::singleline(&mut self.new_host).hint_text("host ou IP").desired_width(140.0));
+                let r =
+                    ui.add(egui::TextEdit::singleline(&mut self.new_host).hint_text("host ou IP").desired_width(140.0));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let h = self.new_host.trim().to_string();
-                let valid = !h.is_empty() && h.len() < 100 && !h.contains(char::is_whitespace) && !self.cfg.ping_hosts.contains(&h);
-                if (ui.add_enabled(valid, egui::Button::new("Adicionar")).clicked() || (enter && valid)) && self.cfg.ping_hosts.len() < 8 {
+                let valid = !h.is_empty()
+                    && h.len() < 100
+                    && !h.contains(char::is_whitespace)
+                    && !self.cfg.ping_hosts.contains(&h);
+                if (ui.add_enabled(valid, egui::Button::new("Adicionar")).clicked() || (enter && valid))
+                    && self.cfg.ping_hosts.len() < 8
+                {
                     self.cfg.ping_hosts.push(h);
                     self.new_host.clear();
                     self.sync_hosts();
@@ -313,7 +344,9 @@ impl ToolsState {
                 ui.horizontal(|ui| {
                     ui.label(&s.host);
                     match ping::stats(&s.samples) {
-                        Some(st) => ui.label(RichText::new(st.last.map_or("perdido".into(), |v| format!("{v:.0} ms"))).strong()),
+                        Some(st) => {
+                            ui.label(RichText::new(st.last.map_or("perdido".into(), |v| format!("{v:.0} ms"))).strong())
+                        }
                         None => ui.label("-"),
                     };
                 });
@@ -336,7 +369,11 @@ fn ping_body(ui: &mut Ui, p: &Palette, samples: &VecDeque<Option<f32>>) {
         ui.label(theme::big(st.last.map_or("perdido".into(), |v| format!("{v:.0} ms")), 26.0, p.text));
         ui.vertical(|ui| {
             theme::caption(ui, p, format!("perda {:.0}% · jitter {:.1} ms", st.loss, st.jitter));
-            theme::caption(ui, p, format!("min {:.0} · média {:.0} · máx {:.0} ms ({} amostras)", st.min, st.avg, st.max, samples.len()));
+            theme::caption(
+                ui,
+                p,
+                format!("min {:.0} · média {:.0} · máx {:.0} ms ({} amostras)", st.min, st.avg, st.max, samples.len()),
+            );
         });
     });
     theme::sparkline(ui, p, &to_plot(samples), vec2(ui.available_width(), 56.0), p.accent, None);

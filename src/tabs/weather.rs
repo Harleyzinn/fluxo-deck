@@ -155,7 +155,9 @@ impl WeatherState {
                     }
                 });
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Buscar cidade…").desired_width(220.0));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.query).hint_text("Buscar cidade…").desired_width(220.0),
+                    );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if (ui.button("Buscar").clicked() || enter) && !self.query.trim().is_empty() {
                         search = true;
@@ -185,14 +187,20 @@ impl WeatherState {
                     let (fc, ts) = (c.fc.clone(), c.ts);
                     let name = self.place().map(|x| x.name.clone()).unwrap_or_default();
                     let age = chrono::Utc::now().timestamp() - ts;
-                    let badge = if self.online { format!("atualizado {}", ago(age)) } else { format!("offline · atualizado {}", ago(age)) };
+                    let badge = if self.online {
+                        format!("atualizado {}", ago(age))
+                    } else {
+                        format!("offline · atualizado {}", ago(age))
+                    };
                     current(ui, &p, &fc, &name, &badge);
                     ui.add_space(6.0);
                     hourly(ui, &p, &fc);
                     ui.add_space(6.0);
                     daily(ui, &p, &fc);
                 }
-                None if self.place().is_some() => theme::caption(ui, &p, if self.busy { "Carregando…" } else { "Sem dados ainda." }),
+                None if self.place().is_some() => {
+                    theme::caption(ui, &p, if self.busy { "Carregando…" } else { "Sem dados ainda." })
+                }
                 None => {}
             }
         });
@@ -237,7 +245,16 @@ impl WeatherState {
                         theme::caption(ui, p, label);
                     });
                 });
-                theme::caption(ui, p, format!("{} · {}{}", pl.name, ago(chrono::Utc::now().timestamp() - c.ts), if self.online { "" } else { " · offline" }));
+                theme::caption(
+                    ui,
+                    p,
+                    format!(
+                        "{} · {}{}",
+                        pl.name,
+                        ago(chrono::Utc::now().timestamp() - c.ts),
+                        if self.online { "" } else { " · offline" }
+                    ),
+                );
             }
             (_, Some(_)) => theme::caption(ui, p, "carregando…"),
             _ => theme::caption(ui, p, "adicione um local na aba Clima"),
@@ -289,14 +306,38 @@ fn hourly(ui: &mut Ui, p: &theme::Palette, fc: &Forecast) {
         let span = (hi - lo).max(1.0);
         let step = rect.width() / n as f32;
         let ys = |t: f32| rect.top() + 34.0 + (rect.height() - 70.0) * (1.0 - (t - lo) / span);
-        let pts: Vec<Pos2> = fc.hours.iter().enumerate().map(|(i, h)| Pos2::new(rect.left() + step * (i as f32 + 0.5), ys(h.temp))).collect();
+        let pts: Vec<Pos2> = fc
+            .hours
+            .iter()
+            .enumerate()
+            .map(|(i, h)| Pos2::new(rect.left() + step * (i as f32 + 0.5), ys(h.temp)))
+            .collect();
         pt.add(Shape::line(pts.clone(), Stroke::new(1.6, p.text)));
         for (i, (h, pos)) in fc.hours.iter().zip(&pts).enumerate() {
             pt.circle_filled(*pos, 2.0, p.text);
             if i % 2 == 0 {
-                pt.text(Pos2::new(pos.x, pos.y - 9.0), egui::Align2::CENTER_BOTTOM, format!("{:.0}°", h.temp), egui::FontId::proportional(11.0), p.text);
-                pt.text(Pos2::new(pos.x, rect.bottom() - 2.0), egui::Align2::CENTER_BOTTOM, format!("{}h", h.label), egui::FontId::proportional(11.0), p.muted);
-                draw_weather(&pt, Pos2::new(pos.x, rect.bottom() - 28.0), 7.0, weather::wmo(h.code, true).0, p.muted, p.card);
+                pt.text(
+                    Pos2::new(pos.x, pos.y - 9.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{:.0}°", h.temp),
+                    egui::FontId::proportional(11.0),
+                    p.text,
+                );
+                pt.text(
+                    Pos2::new(pos.x, rect.bottom() - 2.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{}h", h.label),
+                    egui::FontId::proportional(11.0),
+                    p.muted,
+                );
+                draw_weather(
+                    &pt,
+                    Pos2::new(pos.x, rect.bottom() - 28.0),
+                    7.0,
+                    weather::wmo(h.code, true).0,
+                    p.muted,
+                    p.card,
+                );
             }
         }
     });
@@ -310,19 +351,29 @@ fn daily(ui: &mut Ui, p: &theme::Palette, fc: &Forecast) {
         for (i, d) in fc.days.iter().enumerate() {
             let name = match NaiveDate::parse_from_str(&d.date, "%Y-%m-%d") {
                 Ok(dt) if i == 0 => format!("Hoje {}", dt.format("%d/%m")),
-                Ok(dt) => format!("{} {}", crate::agenda::WD_SHORT[dt.weekday().num_days_from_monday() as usize], dt.format("%d/%m")),
+                Ok(dt) => format!(
+                    "{} {}",
+                    crate::agenda::WD_SHORT[dt.weekday().num_days_from_monday() as usize],
+                    dt.format("%d/%m")
+                ),
                 Err(_) => d.date.clone(),
             };
             ui.horizontal(|ui| {
                 ui.add_sized([90.0, 20.0], egui::Label::new(name));
                 let (rect, _) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::hover());
                 draw_weather(ui.painter(), rect.center(), 9.0, weather::wmo(d.code, true).0, p.text, p.card);
-                ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(weather::wmo(d.code, true).1).small().color(p.muted)));
+                ui.add_sized(
+                    [110.0, 20.0],
+                    egui::Label::new(RichText::new(weather::wmo(d.code, true).1).small().color(p.muted)),
+                );
                 ui.label(RichText::new(format!("{:>3.0}°", d.min)).color(p.muted));
                 let (r, _) = ui.allocate_exact_size(vec2(120.0, 6.0), Sense::hover());
                 ui.painter().rect_filled(r, 3, p.bg);
                 let (a, b) = ((d.min - lo) / span, (d.max - lo) / span);
-                let bar = egui::Rect::from_min_max(Pos2::new(r.left() + r.width() * a, r.top()), Pos2::new((r.left() + r.width() * b).max(r.left() + r.width() * a + 4.0), r.bottom()));
+                let bar = egui::Rect::from_min_max(
+                    Pos2::new(r.left() + r.width() * a, r.top()),
+                    Pos2::new((r.left() + r.width() * b).max(r.left() + r.width() * a + 4.0), r.bottom()),
+                );
                 ui.painter().rect_filled(bar, 3, p.text);
                 ui.label(format!("{:.0}°", d.max));
                 if let Some(r) = d.rain_pct {

@@ -73,8 +73,9 @@ impl Shared {
 
     fn persist(&self, l: &[Entry]) {
         if self.save.load(Relaxed)
-            && let Err(e) = store::save_atomic(&self.path, &Saved { items: l.to_vec() }) {
-                store::log_line(&format!("clipboard history save failed: {e}"));
+            && let Err(e) = store::save_atomic(&self.path, &Saved { items: l.to_vec() })
+        {
+            store::log_line(&format!("clipboard history save failed: {e}"));
         }
     }
 
@@ -182,7 +183,9 @@ fn run(sh: &Shared, ctx: &Context) {
 }
 
 fn read(fm: &Fmts) -> Clip {
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     const CF_UNICODETEXT: u32 = 13;
     const CF_DIB: u32 = 8;

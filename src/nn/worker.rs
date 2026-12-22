@@ -153,7 +153,8 @@ impl Loop {
         if !self.playing || self.t.epoch < self.resume_epoch + PLATEAU_EPOCHS {
             return;
         }
-        let losses: Vec<f32> = self.t.hist.iter().rev().take(PLATEAU_EPOCHS as usize).rev().map(|m| m.train_loss).collect();
+        let losses: Vec<f32> =
+            self.t.hist.iter().rev().take(PLATEAU_EPOCHS as usize).rev().map(|m| m.train_loss).collect();
         if plateaued(&losses) {
             self.playing = false;
             self.converged = true;
@@ -161,7 +162,8 @@ impl Loop {
     }
 
     fn snapshot(&mut self) -> Snapshot {
-        if self.grid_version != self.t.version && (!self.playing || self.grid_at.elapsed() >= Duration::from_millis(50)) {
+        if self.grid_version != self.t.version && (!self.playing || self.grid_at.elapsed() >= Duration::from_millis(50))
+        {
             self.grid = Arc::new(decision_grid(&self.t.net));
             self.grid_id += 1;
             self.grid_version = self.t.version;

@@ -114,7 +114,9 @@ pub fn walk(root: &str, cancel: &AtomicBool, rows: &AtomicU64) -> Result<Report,
                                     own += m.len();
                                     files += 1;
                                     rows.fetch_add(1, Relaxed);
-                                    stats.add(m.len(), &e.file_name().to_string_lossy(), || e.path().to_string_lossy().into_owned());
+                                    stats.add(m.len(), &e.file_name().to_string_lossy(), || {
+                                        e.path().to_string_lossy().into_owned()
+                                    });
                                 }
                             }
                         }

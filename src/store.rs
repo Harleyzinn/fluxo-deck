@@ -69,7 +69,8 @@ pub fn load_or_default<T: DeserializeOwned + Default>(path: &Path) -> Loaded<T> 
             return Loaded { value: T::default(), warning: Some(format!("Não consegui ler {}: {e}", path.display())) };
         }
     };
-    match serde_json::from_slice::<T>(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)) { // tolerate a Notepad BOM
+    match serde_json::from_slice::<T>(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)) {
+        // tolerate a Notepad BOM
         Ok(value) => Loaded { value, warning: None },
         Err(e) => {
             let bak = path.with_extension("bak");
@@ -250,7 +251,8 @@ mod tests {
 
     #[test]
     fn sanitize_matches_ui_and_drops_bad_geometry() {
-        let mut s = Settings { window_size: Some([5.0, 5.0]), window_pos: Some([f32::NAN, 0.0]), ..Settings::default() };
+        let mut s =
+            Settings { window_size: Some([5.0, 5.0]), window_pos: Some([f32::NAN, 0.0]), ..Settings::default() };
         s.nn.lr = 3.0;
         s.sanitize();
         assert!(s.window_size.is_none() && s.window_pos.is_none());

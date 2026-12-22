@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
 use windows::Win32::Foundation::{CloseHandle, DEVPROPKEY, HANDLE, INVALID_HANDLE_VALUE};
-use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 use windows::core::{GUID, PCWSTR};
 
 const VISIBLE_EVERY: Duration = Duration::from_secs(45);
@@ -110,7 +112,11 @@ pub fn parse_headsetcontrol(json: &str) -> Vec<Device> {
                 pct,
                 charging: Some(status == "BATTERY_CHARGING"),
                 source: "HeadsetControl",
-                reason: if pct.is_none() { "HeadsetControl não conseguiu ler a bateria".into() } else { String::new() },
+                reason: if pct.is_none() {
+                    "HeadsetControl não conseguiu ler a bateria".into()
+                } else {
+                    String::new()
+                },
             })
         })
         .collect()
@@ -161,7 +167,9 @@ fn layer1() -> Vec<Dev> {
     let mut out = Vec::new();
     // SAFETY: SetupAPI enumeration over a handle we destroy below.
     unsafe {
-        let Ok(h) = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_PRESENT | DIGCF_ALLCLASSES) else { return out };
+        let Ok(h) = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_PRESENT | DIGCF_ALLCLASSES) else {
+            return out;
+        };
         let mut i = 0;
         loop {
             let mut d = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
@@ -170,7 +178,9 @@ fn layer1() -> Vec<Dev> {
             }
             i += 1;
             let class = reg_str(h, &d, SPDRP_CLASS);
-            if !["Bluetooth", "HIDClass", "Mouse", "MEDIA", "AudioEndpoint", "Keyboard", "USB", "Xbox", "XboxComposite"].contains(&class.as_str()) {
+            if !["Bluetooth", "HIDClass", "Mouse", "MEDIA", "AudioEndpoint", "Keyboard", "USB", "Xbox", "XboxComposite"]
+                .contains(&class.as_str())
+            {
                 continue;
             }
             let mut name = reg_str(h, &d, SPDRP_FRIENDLYNAME);
@@ -208,14 +218,28 @@ struct HidIf {
 fn open_query(path: &[u16]) -> Option<HANDLE> {
     // access 0 = query only (no read/write of the device's data stream)
     // SAFETY: path is NUL-terminated.
-    let h = unsafe { CreateFileW(PCWSTR(path.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None) }.ok()?;
+    let h = unsafe {
+        CreateFileW(
+            PCWSTR(path.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .ok()?;
     (h != INVALID_HANDLE_VALUE).then_some(h)
 }
 
 /// Standard battery usages of one interface: read-only GET_REPORT for each matching value cap.
 unsafe fn read_soc(h: HANDLE, pre: PHIDP_PREPARSED_DATA, caps: &HIDP_CAPS) -> (Option<u8>, String) {
     let mut note = String::new();
-    for (ty, n, len) in [(HIDP_REPORT_TYPE(2), caps.NumberFeatureValueCaps, caps.FeatureReportByteLength), (HIDP_REPORT_TYPE(0), caps.NumberInputValueCaps, caps.InputReportByteLength)] {
+    for (ty, n, len) in [
+        (HIDP_REPORT_TYPE(2), caps.NumberFeatureValueCaps, caps.FeatureReportByteLength),
+        (HIDP_REPORT_TYPE(0), caps.NumberInputValueCaps, caps.InputReportByteLength),
+    ] {
         let mut n = n;
         if n == 0 || len == 0 {
             continue;
@@ -233,14 +257,22 @@ unsafe fn read_soc(h: HANDLE, pre: PHIDP_PREPARSED_DATA, caps: &HIDP_CAPS) -> (O
             }
             let mut buf = vec![0u8; usize::from(len)];
             buf[0] = c.ReportID;
-            let ok = unsafe { if ty.0 == 2 { HidD_GetFeature(h, buf.as_mut_ptr().cast(), u32::from(len)) } else { HidD_GetInputReport(h, buf.as_mut_ptr().cast(), u32::from(len)) } };
+            let ok = unsafe {
+                if ty.0 == 2 {
+                    HidD_GetFeature(h, buf.as_mut_ptr().cast(), u32::from(len))
+                } else {
+                    HidD_GetInputReport(h, buf.as_mut_ptr().cast(), u32::from(len))
+                }
+            };
             if ok == 0 {
                 note = format!("uso 0x{:X}:0x{usage:X} existe mas GET_REPORT falhou", c.UsagePage);
                 continue;
             }
             match decode_soc(&buf, c.ReportID, c.BitSize, i64::from(c.LogicalMin), i64::from(c.LogicalMax)) {
                 Some(p) => return (Some(p), String::new()),
-                None => note = format!("uso 0x{:X}:0x{usage:X} com layout não suportado ({} bits)", c.UsagePage, c.BitSize),
+                None => {
+                    note = format!("uso 0x{:X}:0x{usage:X} com layout não suportado ({} bits)", c.UsagePage, c.BitSize)
+                }
             }
         }
     }
@@ -252,10 +284,14 @@ fn layer2() -> Vec<HidIf> {
     // SAFETY: SetupAPI + HID calls with local buffers; handles closed below.
     unsafe {
         let guid = HidD_GetHidGuid();
-        let Ok(set) = SetupDiGetClassDevsW(Some(&guid), PCWSTR::null(), None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) else { return out };
+        let Ok(set) = SetupDiGetClassDevsW(Some(&guid), PCWSTR::null(), None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
+        else {
+            return out;
+        };
         let mut i = 0;
         loop {
-            let mut ifd = SP_DEVICE_INTERFACE_DATA { cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32, ..Default::default() };
+            let mut ifd =
+                SP_DEVICE_INTERFACE_DATA { cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32, ..Default::default() };
             if SetupDiEnumDeviceInterfaces(set, None, &guid, i, &mut ifd).is_err() {
                 break;
             }
@@ -272,7 +308,10 @@ fn layer2() -> Vec<HidIf> {
                 continue;
             }
             // DevicePath is NUL-terminated inside `raw`
-            let path = std::slice::from_raw_parts(std::ptr::addr_of!((*det).DevicePath).cast::<u16>(), (need as usize - 4) / 2);
+            let path = std::slice::from_raw_parts(
+                std::ptr::addr_of!((*det).DevicePath).cast::<u16>(),
+                (need as usize - 4) / 2,
+            );
             let Some(h) = open_query(path) else { continue };
             let mut at = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
             let mut prod = [0u16; 128];
@@ -307,7 +346,8 @@ fn layer2() -> Vec<HidIf> {
 // ---------- layer 3: HeadsetControl (detect-only) ----------
 
 fn find_helper() -> Option<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let mut dirs: Vec<std::path::PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
         dirs.insert(0, d);
     }
@@ -350,12 +390,30 @@ fn vp(v: u16, p: u16) -> String {
 
 pub fn gather() -> Snap {
     let (l1, l2) = (layer1(), layer2());
-    let mut diag = vec![format!("Camada 1 (propriedade de bateria do Windows): {} dispositivos de classes relevantes, {} com leitura", l1.len(), l1.iter().filter(|d| d.battery.is_some()).count())];
+    let mut diag = vec![format!(
+        "Camada 1 (propriedade de bateria do Windows): {} dispositivos de classes relevantes, {} com leitura",
+        l1.len(),
+        l1.iter().filter(|d| d.battery.is_some()).count()
+    )];
     let mut devices: Vec<Device> = Vec::new();
     for d in &l1 {
-        diag.push(format!("  [{}] {} ({}) bateria={}", d.class, d.name, d.instance, d.battery.map_or("—".into(), |b| format!("{b}%"))));
+        diag.push(format!(
+            "  [{}] {} ({}) bateria={}",
+            d.class,
+            d.name,
+            d.instance,
+            d.battery.map_or("—".into(), |b| format!("{b}%"))
+        ));
         if let Some(b) = d.battery {
-            devices.push(Device { role: classify(&d.name), name: d.name.clone(), id: String::new(), pct: Some(b), charging: d.charging, source: "Windows", reason: String::new() });
+            devices.push(Device {
+                role: classify(&d.name),
+                name: d.name.clone(),
+                id: String::new(),
+                pct: Some(b),
+                charging: d.charging,
+                source: "Windows",
+                reason: String::new(),
+            });
         }
     }
     diag.push(format!("Camada 2 (HID padrão 0x84/0x85): {} interfaces HID", l2.len()));
@@ -363,7 +421,15 @@ pub fn gather() -> Snap {
     for h in &l2 {
         diag.push(format!(
             "  {} page=0x{:X} usage=0x{:X} in/out/feat={}/{}/{} '{}' soc={} {}",
-            vp(h.vid, h.pid), h.page, h.usage, h.caps.0, h.caps.1, h.caps.2, h.product, h.soc.map_or("—".into(), |s| format!("{s}%")), h.soc_note
+            vp(h.vid, h.pid),
+            h.page,
+            h.usage,
+            h.caps.0,
+            h.caps.1,
+            h.caps.2,
+            h.product,
+            h.soc.map_or("—".into(), |s| format!("{s}%")),
+            h.soc_note
         ));
         if !groups.contains(&(h.vid, h.pid)) {
             groups.push((h.vid, h.pid));
@@ -378,7 +444,10 @@ pub fn gather() -> Snap {
         }
         let role = if classify(&name) == Role::Headset {
             Role::Headset
-        } else if ifs.iter().any(|h| h.page == 1 && h.usage == 2) && !low.contains("keyboard") && !low.contains("teclado") {
+        } else if ifs.iter().any(|h| h.page == 1 && h.usage == 2)
+            && !low.contains("keyboard")
+            && !low.contains("teclado")
+        {
             Role::Mouse
         } else {
             classify(&name)
@@ -386,25 +455,55 @@ pub fn gather() -> Snap {
         let id = vp(vid, pid);
         let note = ifs.iter().map(|h| h.soc_note.as_str()).find(|n| !n.is_empty()).unwrap_or("");
         if let Some(p) = ifs.iter().find_map(|h| h.soc) {
-            devices.push(Device { role, name: if name.is_empty() { id.clone() } else { name }, id, pct: Some(p), charging: None, source: "HID padrão", reason: String::new() });
+            devices.push(Device {
+                role,
+                name: if name.is_empty() { id.clone() } else { name },
+                id,
+                pct: Some(p),
+                charging: None,
+                source: "HID padrão",
+                reason: String::new(),
+            });
         } else if role != Role::Other {
             let why = if note.is_empty() {
-                format!("sem relatório padrão de bateria no HID; o receptor {id} usa protocolo proprietário não documentado")
+                format!(
+                    "sem relatório padrão de bateria no HID; o receptor {id} usa protocolo proprietário não documentado"
+                )
             } else {
                 note.to_string()
             };
-            devices.push(Device { role, name: if name.is_empty() { format!("Mouse {id}") } else { name }, id, pct: None, charging: None, source: "HID", reason: why });
+            devices.push(Device {
+                role,
+                name: if name.is_empty() { format!("Mouse {id}") } else { name },
+                id,
+                pct: None,
+                charging: None,
+                source: "HID",
+                reason: why,
+            });
         }
     }
     for d in l1.iter().filter(|d| d.class == "MEDIA" && classify(&d.name) == Role::Headset) {
         let n = d.name.to_lowercase();
-        if !devices.iter().any(|x| x.role == Role::Headset && (x.name.to_lowercase().contains(&n) || n.contains(&x.name.to_lowercase()))) {
-            devices.push(Device { role: Role::Headset, name: d.name.clone(), id: String::new(), pct: None, charging: None, source: "áudio", reason: "dispositivo de áudio sem propriedade de bateria".into() });
+        if !devices.iter().any(|x| {
+            x.role == Role::Headset && (x.name.to_lowercase().contains(&n) || n.contains(&x.name.to_lowercase()))
+        }) {
+            devices.push(Device {
+                role: Role::Headset,
+                name: d.name.clone(),
+                id: String::new(),
+                pct: None,
+                charging: None,
+                source: "áudio",
+                reason: "dispositivo de áudio sem propriedade de bateria".into(),
+            });
         }
     }
     let helper = find_helper();
     diag.push(match &helper {
-        None => format!("Camada 3 (HeadsetControl): headsetcontrol.exe não encontrado no PATH nem ao lado do Deck ({HELPER_URL})"),
+        None => format!(
+            "Camada 3 (HeadsetControl): headsetcontrol.exe não encontrado no PATH nem ao lado do Deck ({HELPER_URL})"
+        ),
         Some(p) => format!("Camada 3 (HeadsetControl): {}", p.display()),
     });
     if let Some(p) = &helper {
@@ -486,7 +585,14 @@ impl Drop for PeriphSampler {
     }
 }
 
-fn run(ctx: &egui::Context, shared: &Mutex<Arc<Snap>>, level: &AtomicU8, notify: &AtomicBool, refresh: &AtomicBool, stop: &AtomicBool) {
+fn run(
+    ctx: &egui::Context,
+    shared: &Mutex<Arc<Snap>>,
+    level: &AtomicU8,
+    notify: &AtomicBool,
+    refresh: &AtomicBool,
+    stop: &AtomicBool,
+) {
     let mut last: Option<Instant> = None;
     let mut prev: HashMap<String, u8> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {

@@ -216,8 +216,7 @@ struct RawPlace {
 
 pub fn parse_places(json: &str) -> Result<Vec<Place>, String> {
     let g: RawGeo = serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
-    Ok(g
-        .results
+    Ok(g.results
         .into_iter()
         .map(|p| Place {
             name: if p.admin1.is_empty() { p.name } else { format!("{}, {}", p.name, p.admin1) },
@@ -230,7 +229,13 @@ pub fn parse_places(json: &str) -> Result<Vec<Place>, String> {
 
 fn urlenc(s: &str) -> String {
     s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect()
 }
 

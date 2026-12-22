@@ -40,11 +40,7 @@ impl Rng {
 
     /// Index in 0..n (n must be > 0; returns 0 for n == 0).
     pub fn below(&mut self, n: usize) -> usize {
-        if n == 0 {
-            0
-        } else {
-            (self.next_u64() % n as u64) as usize
-        }
+        if n == 0 { 0 } else { (self.next_u64() % n as u64) as usize }
     }
 
     pub fn shuffle<T>(&mut self, v: &mut [T]) {
@@ -65,8 +61,7 @@ pub enum Dataset {
 }
 
 impl Dataset {
-    pub const ALL: [Dataset; 5] =
-        [Dataset::Xor, Dataset::Circle, Dataset::Moons, Dataset::Spiral, Dataset::Gaussians];
+    pub const ALL: [Dataset; 5] = [Dataset::Xor, Dataset::Circle, Dataset::Moons, Dataset::Spiral, Dataset::Gaussians];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -126,11 +121,7 @@ pub fn generate(ds: Dataset, n: usize, noise: f64, seed: u64) -> Vec<Sample> {
         Dataset::Moons => {
             for i in 0..n {
                 let t = rng.range(0.0, PI);
-                let (x, y, l) = if i % 2 == 0 {
-                    (t.cos(), t.sin(), 1.0)
-                } else {
-                    (1.0 - t.cos(), 0.5 - t.sin(), 0.0)
-                };
+                let (x, y, l) = if i % 2 == 0 { (t.cos(), t.sin(), 1.0) } else { (1.0 - t.cos(), 0.5 - t.sin(), 0.0) };
                 push(&mut rng, (x - 0.5) * 0.78, (y - 0.25) * 0.78, l, &mut out);
             }
         }

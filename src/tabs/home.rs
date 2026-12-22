@@ -1,16 +1,16 @@
 //! Home: glanceable grid of cards summarising every other tab.
 
 use super::Cx;
-use super::focus::FocusState;
-use super::neural::NeuralState;
 use super::agenda::AgendaState;
+use super::focus::FocusState;
 use super::media::MediaState;
+use super::neural::NeuralState;
 use super::notes::NotesState;
+use super::tools::ToolsState;
 use super::weather::WeatherState;
 use super::{Tab, disk, hardware};
 use crate::hw::HwSnap;
 use crate::store::Settings;
-use super::tools::ToolsState;
 use crate::theme;
 use eframe::egui::{self, RichText, Sense, Ui, vec2};
 use std::time::Instant;
@@ -26,11 +26,12 @@ pub struct HomeData<'a> {
     pub weather: &'a WeatherState,
     pub agenda: &'a mut AgendaState,
     pub tools: &'a ToolsState,
+    pub periph: &'a crate::periph::Snap,
 }
 
 /// Returns the tab to open when a card asks for it.
 pub fn show(ui: &mut Ui, cx: &Cx, d: HomeData<'_>) -> Option<Tab> {
-    let HomeData { focus, notes, neural, settings: s, media, hw, weather, agenda, tools } = d;
+    let HomeData { focus, notes, neural, settings: s, media, hw, weather, agenda, tools, periph } = d;
     let mut open = None;
     let p = cx.pal;
     let sys = &cx.sys;
@@ -48,7 +49,14 @@ pub fn show(ui: &mut Ui, cx: &Cx, d: HomeData<'_>) -> Option<Tab> {
             // ---- cpu
             theme::titled_card(&mut c[1], &p, "CPU", |ui| {
                 ui.label(theme::big(format!("{:.0}%", sys.cpu), 40.0, p.gauge(sys.cpu)));
-                theme::sparkline(ui, &p, &sys.cpu_hist, vec2(ui.available_width(), 40.0), p.gauge(sys.cpu), Some(100.0));
+                theme::sparkline(
+                    ui,
+                    &p,
+                    &sys.cpu_hist,
+                    vec2(ui.available_width(), 40.0),
+                    p.gauge(sys.cpu),
+                    Some(100.0),
+                );
             });
             // ---- ram
             theme::titled_card(&mut c[2], &p, "RAM", |ui| {
@@ -118,10 +126,11 @@ pub fn show(ui: &mut Ui, cx: &Cx, d: HomeData<'_>) -> Option<Tab> {
             agenda.next_events_card(&mut c[1], &p, cx.now);
             agenda.habits_card(&mut c[2], &p, cx.now.date_naive());
         });
-        if hw.battery.is_some() {
-            ui.add_space(4.0);
-            ui.columns(3, |c| hardware::battery_card(&mut c[0], cx, hw));
-        }
+        ui.add_space(4.0);
+        ui.columns(3, |c| {
+            super::peripherals::peripherals_card(&mut c[0], cx, periph);
+            hardware::battery_card(&mut c[1], cx, hw);
+        });
     });
     open
 }

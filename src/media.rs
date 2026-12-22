@@ -2,9 +2,9 @@
 //! The thread blocks on a command channel: ~1 Hz poll while a consumer is visible, fully blocked otherwise.
 
 use eframe::egui;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -219,7 +219,8 @@ fn run(ctx: &egui::Context, shared: &Mutex<Arc<MediaSnap>>, rx: &mpsc::Receiver<
     // SAFETY: once per thread; also initialises COM (MTA) for the audio calls.
     let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let mgr = Manager::RequestAsync().and_then(|o| o.join());
-    let mut error = init.err().map(|e| format!("WinRT: {e}")).or_else(|| mgr.as_ref().err().map(|e| format!("SMTC: {e}")));
+    let mut error =
+        init.err().map(|e| format!("WinRT: {e}")).or_else(|| mgr.as_ref().err().map(|e| format!("SMTC: {e}")));
     let mgr = mgr.ok();
     let (mut key, mut thumb, mut next_id) = (String::new(), None::<Arc<Thumb>>, 1u64);
     let mut cmd = Cmd::Wake;

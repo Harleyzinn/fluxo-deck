@@ -1,15 +1,17 @@
 //! Application shell: sidebar, tab routing, repaint scheduling, persistence, window control.
 
+use crate::hw::HwSampler;
 use crate::store::{self, Settings};
 use crate::sysmon::{Sampler, SysSnapshot};
-use crate::hw::HwSampler;
 use crate::tabs::media::MediaState;
 use crate::tabs::{
     self, Cx, Tab, agenda::AgendaState, focus::FocusState, neural::NeuralState, notes::NotesState,
     weather::WeatherState,
 };
 use crate::theme::{self, Palette};
-use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, ViewportCommand, vec2};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, ViewportCommand, vec2,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,7 +51,8 @@ impl DeckApp {
         warnings.extend(w);
         let (weather, w) = WeatherState::load(dir.join("weather.json"), cc.egui_ctx.clone());
         warnings.extend(w);
-        let (agenda, w) = AgendaState::load(dir.join("agenda.json"), cc.egui_ctx.clone(), chrono::Local::now().date_naive());
+        let (agenda, w) =
+            AgendaState::load(dir.join("agenda.json"), cc.egui_ctx.clone(), chrono::Local::now().date_naive());
         warnings.extend(w);
         settings.sanitize();
         let (disk, w) = tabs::disk::DiskState::new();
@@ -60,7 +63,11 @@ impl DeckApp {
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sampler = Sampler::start(cc.egui_ctx.clone(), settings.refresh_ms);
         let status = warnings.into_iter().next().map(|w| (w, Instant::now() + Duration::from_secs(20), true));
-        let status = if crate::update::post_update_flag() { Some((format!("Atualizado para v{}", crate::update::VERSION), Instant::now() + STATUS_TTL, false)) } else { status };
+        let status = if crate::update::post_update_flag() {
+            Some((format!("Atualizado para v{}", crate::update::VERSION), Instant::now() + STATUS_TTL, false))
+        } else {
+            status
+        };
         Self {
             pal: Palette::new(&settings),
             tab: Tab::from_index(settings.last_tab),
@@ -198,8 +205,12 @@ impl DeckApp {
                 });
         }
 
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("deck_outline")))
-            .rect_stroke(frame_rect, 0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("deck_outline"))).rect_stroke(
+            frame_rect,
+            0,
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
 
         if self.fullscreen || maximized {
             return;
@@ -231,12 +242,32 @@ impl DeckApp {
     fn schedule_repaints(&self, ctx: &egui::Context, minimized: bool) {
         let tab = self.tab;
         let stats_visible = tab == Tab::System;
-        self.sampler.set_level(if minimized { 0 } else { match tab { Tab::Home => 1, Tab::System => 2, _ => 0 } });
+        self.sampler.set_level(if minimized {
+            0
+        } else {
+            match tab {
+                Tab::Home => 1,
+                Tab::System => 2,
+                _ => 0,
+            }
+        });
         // media / hardware samplers: 0 hidden, 1 Home card, 2 own tab (they request their own ~1 Hz repaints)
         let (own_media, own_hw) = (tab == Tab::Media, tab == Tab::Hardware);
         let home = u8::from(tab == Tab::Home);
-        self.media.set_level(if minimized { 0 } else if own_media { 2 } else { home });
-        self.hw.set_level(if minimized { 0 } else if own_hw { 2 } else { home });
+        self.media.set_level(if minimized {
+            0
+        } else if own_media {
+            2
+        } else {
+            home
+        });
+        self.hw.set_level(if minimized {
+            0
+        } else if own_hw {
+            2
+        } else {
+            home
+        });
         self.periph.set_notify(self.settings.notify_battery);
         self.periph.set_level(u8::from(!minimized && matches!(tab, Tab::Home | Tab::Peripherals)));
         if minimized {
@@ -358,34 +389,37 @@ impl eframe::App for DeckApp {
                     .auto_shrink([false, true])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
-                for t in Tab::ALL {
-                    let sel = self.tab == t;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                    let bg = if sel {
-                        pal.accent.gamma_multiply(0.22)
-                    } else if resp.hovered() {
-                        pal.card
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
-                    if sel {
-                        let bar = egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(3.0, rect.height() - 16.0));
-                        ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
-                    }
-                    let col = if sel { pal.text } else { pal.muted };
-                    theme::draw_icon(ui.painter(), rect.left_center() + vec2(22.0, 0.0), 8.0, t.icon(), col);
-                    ui.painter().text(
-                        rect.left_center() + vec2(40.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        t.label(),
-                        egui::FontId::proportional(14.5),
-                        col,
-                    );
-                    if resp.clicked() {
-                        goto = Some(t);
-                    }
-                }
+                        for t in Tab::ALL {
+                            let sel = self.tab == t;
+                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let bg = if sel {
+                                pal.accent.gamma_multiply(0.22)
+                            } else if resp.hovered() {
+                                pal.card
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
+                            if sel {
+                                let bar = egui::Rect::from_min_size(
+                                    rect.left_top() + vec2(0.0, 8.0),
+                                    vec2(3.0, rect.height() - 16.0),
+                                );
+                                ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
+                            }
+                            let col = if sel { pal.text } else { pal.muted };
+                            theme::draw_icon(ui.painter(), rect.left_center() + vec2(22.0, 0.0), 8.0, t.icon(), col);
+                            ui.painter().text(
+                                rect.left_center() + vec2(40.0, 0.0),
+                                Align2::LEFT_CENTER,
+                                t.label(),
+                                egui::FontId::proportional(14.5),
+                                col,
+                            );
+                            if resp.clicked() {
+                                goto = Some(t);
+                            }
+                        }
                     });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     if ui.add(egui::Button::new(RichText::new("Sair").color(pal.muted)).frame(false)).clicked() {
@@ -444,6 +478,7 @@ impl eframe::App for DeckApp {
             match self.tab {
                 Tab::Home => {
                     let hw = self.hw.latest();
+                    let periph = self.periph.latest();
                     let data = tabs::home::HomeData {
                         focus: &self.focus,
                         notes: &self.notes,
@@ -454,6 +489,7 @@ impl eframe::App for DeckApp {
                         weather: &self.weather,
                         agenda: &mut self.agenda,
                         tools: &self.tools,
+                        periph: &periph,
                     };
                     if let Some(t) = tabs::home::show(ui, &cx, data) {
                         goto = Some(t);
@@ -486,7 +522,14 @@ impl eframe::App for DeckApp {
                 Tab::Disk => self.disk.show(ui, &cx),
                 Tab::Tools => self.tools.show(ui, &cx),
                 Tab::Settings => {
-                    ch = tabs::settings::show(ui, &cx, &mut self.settings, &mut self.scale_draft, &self.data_dir, &mut self.updater);
+                    ch = tabs::settings::show(
+                        ui,
+                        &cx,
+                        &mut self.settings,
+                        &mut self.scale_draft,
+                        &self.data_dir,
+                        &mut self.updater,
+                    );
                 }
             }
         });

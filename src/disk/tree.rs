@@ -177,10 +177,16 @@ impl Tree {
             let parent = if nodes.is_empty() {
                 None
             } else {
-                let Some(pi) = f.path.rsplit_once('\\').and_then(|(pp, _)| idx.get(&pp.to_lowercase())) else { continue };
+                let Some(pi) = f.path.rsplit_once('\\').and_then(|(pp, _)| idx.get(&pp.to_lowercase())) else {
+                    continue;
+                };
                 Some(*pi)
             };
-            let name = if parent.is_none() { f.path.clone() } else { f.path.rsplit('\\').next().unwrap_or(&f.path).to_string() };
+            let name = if parent.is_none() {
+                f.path.clone()
+            } else {
+                f.path.rsplit('\\').next().unwrap_or(&f.path).to_string()
+            };
             nodes.push(Node { name, path: f.path.clone(), size: f.size, parent, children: Vec::new() });
             idx.insert(key, nodes.len() - 1);
             if let Some(p) = parent {
@@ -358,7 +364,10 @@ mod tests {
     #[test]
     fn squarify_tiles_exactly() {
         for sizes in [vec![6u64, 6, 4, 3, 2, 2, 1], vec![1], vec![100, 1, 1, 1], vec![5, 5]] {
-            for b in [Rect::from_min_size(pos2(10.0, 20.0), vec2(600.0, 400.0)), Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 300.0))] {
+            for b in [
+                Rect::from_min_size(pos2(10.0, 20.0), vec2(600.0, 400.0)),
+                Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 300.0)),
+            ] {
                 let r = squarify(&sizes, b);
                 let total: f32 = r.iter().map(|x| x.width() * x.height()).sum();
                 assert!((total - b.width() * b.height()).abs() < b.width() * b.height() * 1e-3, "{sizes:?}");

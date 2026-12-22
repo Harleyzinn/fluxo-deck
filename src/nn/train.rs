@@ -183,12 +183,8 @@ impl Trainer {
     fn record(&mut self) {
         let (trl, tra) = self.net.evaluate(&self.train, &mut self.cache);
         let (tel, tea) = self.net.evaluate(&self.test, &mut self.cache);
-        self.last = Metrics {
-            train_loss: trl as f32,
-            test_loss: tel as f32,
-            train_acc: tra as f32,
-            test_acc: tea as f32,
-        };
+        self.last =
+            Metrics { train_loss: trl as f32, test_loss: tel as f32, train_acc: tra as f32, test_acc: tea as f32 };
         if !(trl.is_finite() && tel.is_finite()) {
             self.diverged = true;
         }
@@ -210,9 +206,10 @@ impl Trainer {
                 self.record_pending = true;
             }
             if let Some(&i) = self.order.get(self.cursor)
-                && let Some(s) = self.train.get(i) {
-                    self.batch_buf.push(*s);
-                }
+                && let Some(s) = self.train.get(i)
+            {
+                self.batch_buf.push(*s);
+            }
             self.cursor += 1;
         }
     }
@@ -247,13 +244,8 @@ impl Trainer {
                 let (b1, b2, eps) = (0.9f64, 0.999f64, 1e-8);
                 let c1 = 1.0 - b1.powi(self.t.min(i32::MAX as u64) as i32);
                 let c2 = 1.0 - b2.powi(self.t.min(i32::MAX as u64) as i32);
-                for (((p, g), m), v) in self
-                    .net
-                    .params
-                    .iter_mut()
-                    .zip(&self.grad)
-                    .zip(self.m.iter_mut())
-                    .zip(self.v.iter_mut())
+                for (((p, g), m), v) in
+                    self.net.params.iter_mut().zip(&self.grad).zip(self.m.iter_mut()).zip(self.v.iter_mut())
                 {
                     *m = b1 * *m + (1.0 - b1) * g;
                     *v = b2 * *v + (1.0 - b2) * g * g;
@@ -306,7 +298,8 @@ mod tests {
 
     #[test]
     fn spiral_learns_visibly() {
-        let cfg = NnConfig { dataset: Dataset::Spiral, noise: 0.0, hidden: vec![8, 8, 6], lr: 0.02, ..NnConfig::default() };
+        let cfg =
+            NnConfig { dataset: Dataset::Spiral, noise: 0.0, hidden: vec![8, 8, 6], lr: 0.02, ..NnConfig::default() };
         let t = run(cfg, 15000);
         assert!(!t.diverged);
         assert!(t.last.train_acc > 0.8, "spiral train acc {}", t.last.train_acc);

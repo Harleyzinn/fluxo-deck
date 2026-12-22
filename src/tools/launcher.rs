@@ -26,7 +26,9 @@ pub fn launch(l: &Launcher) -> Result<(), String> {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         let (verb, file) = (wide("runas"), wide(t));
         // SAFETY: wide buffers are NUL-terminated and outlive the call; null HWND/params/dir are allowed.
-        let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+        let r = unsafe {
+            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1)
+        };
         // ShellExecuteW returns a value > 32 on success
         if (r as usize) > 32 { Ok(()) } else { Err("não consegui abrir como administrador".into()) }
     } else {

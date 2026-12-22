@@ -7,8 +7,20 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 
 pub const WD_SHORT: [&str; 7] = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
-pub const MONTHS: [&str; 12] =
-    ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+pub const MONTHS: [&str; 12] = [
+    "Janeiro",
+    "Fevereiro",
+    "Março",
+    "Abril",
+    "Maio",
+    "Junho",
+    "Julho",
+    "Agosto",
+    "Setembro",
+    "Outubro",
+    "Novembro",
+    "Dezembro",
+];
 const YEARS: std::ops::RangeInclusive<i32> = 1970..=2200;
 const MAX_FEED_EVENTS: usize = 5000;
 
@@ -85,9 +97,13 @@ pub fn occurrences(ev: &Event, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate>
             }
             Freq::Monthly => {
                 let m = m0 + (k * step) as i32;
-                NaiveDate::from_ymd_opt(m.div_euclid(12), m.rem_euclid(12) as u32 + 1, ev.date.day()).into_iter().collect()
+                NaiveDate::from_ymd_opt(m.div_euclid(12), m.rem_euclid(12) as u32 + 1, ev.date.day())
+                    .into_iter()
+                    .collect()
             }
-            Freq::Yearly => NaiveDate::from_ymd_opt(ev.date.year() + (k * step) as i32, ev.date.month(), ev.date.day()).into_iter().collect(),
+            Freq::Yearly => NaiveDate::from_ymd_opt(ev.date.year() + (k * step) as i32, ev.date.month(), ev.date.day())
+                .into_iter()
+                .collect(),
         };
         for d in group {
             if d > to || r.until.is_some_and(|u| d > u) {
@@ -233,7 +249,10 @@ fn parse_rrule(v: &str, exdates: Vec<NaiveDate>) -> Option<Rule> {
                     .split(',')
                     .filter_map(|d| {
                         let d = d.get(d.len().saturating_sub(2)..)?;
-                        ["MO", "TU", "WE", "TH", "FR", "SA", "SU"].iter().position(|x| x.eq_ignore_ascii_case(d)).map(|p| p as u8)
+                        ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+                            .iter()
+                            .position(|x| x.eq_ignore_ascii_case(d))
+                            .map(|p| p as u8)
                     })
                     .collect()
             }
@@ -269,14 +288,16 @@ pub fn parse_ics(text: &str) -> Vec<Event> {
             }
             ("END", "VEVENT") => {
                 if let Some(mut e) = cur.take().filter(|_| !skip) {
-                    let timed = e.time.zip(end.and_then(|x: (NaiveDate, Option<NaiveTime>)| x.1.map(|t| x.0.and_time(t))));
+                    let timed =
+                        e.time.zip(end.and_then(|x: (NaiveDate, Option<NaiveTime>)| x.1.map(|t| x.0.and_time(t))));
                     e.dur_min = match (timed, dur) {
                         (Some((t, end)), _) => u32::try_from((end - e.date.and_time(t)).num_minutes()).unwrap_or(0),
                         (None, Some(d)) => u32::try_from(d).unwrap_or(0),
                         _ => 0,
                     };
                     e.rule = rrule.take().and_then(|r| parse_rrule(&r, std::mem::take(&mut exd)));
-                    if has_start && YEARS.contains(&e.date.year()) && !e.title.is_empty() && out.len() < MAX_FEED_EVENTS {
+                    if has_start && YEARS.contains(&e.date.year()) && !e.title.is_empty() && out.len() < MAX_FEED_EVENTS
+                    {
                         out.push(e);
                     }
                 }
@@ -340,10 +361,15 @@ pub fn spawn_feed(ctx: eframe::egui::Context) -> (Sender<FeedCmd>, Receiver<Feed
             if url.trim().is_empty() {
                 continue;
             }
-            let res = crate::weather::http_get(url.trim()).map_err(|e| e.replace(url.trim(), "[url]")).and_then(|body| {
-                let ev = parse_ics(&body);
-                if ev.is_empty() && !body.contains("BEGIN:VCALENDAR") { Err("não parece um arquivo .ics".into()) } else { Ok(ev) }
-            });
+            let res =
+                crate::weather::http_get(url.trim()).map_err(|e| e.replace(url.trim(), "[url]")).and_then(|body| {
+                    let ev = parse_ics(&body);
+                    if ev.is_empty() && !body.contains("BEGIN:VCALENDAR") {
+                        Err("não parece um arquivo .ics".into())
+                    } else {
+                        Ok(ev)
+                    }
+                });
             let _ = otx.send(res);
             ctx.request_repaint();
         }
@@ -374,7 +400,10 @@ mod tests {
         r.interval = 2;
         r.count = Some(3);
         let e = ev(d(2026, 12, 1), Some(r));
-        assert_eq!(occurrences(&e, d(2026, 11, 1), d(2027, 1, 1)), vec![d(2026, 12, 1), d(2026, 12, 3), d(2026, 12, 5)]);
+        assert_eq!(
+            occurrences(&e, d(2026, 11, 1), d(2027, 1, 1)),
+            vec![d(2026, 12, 1), d(2026, 12, 3), d(2026, 12, 5)]
+        );
     }
 
     #[test]
@@ -384,20 +413,32 @@ mod tests {
         r.until = Some(d(2026, 12, 16));
         r.exdates = vec![d(2026, 12, 9)];
         let e = ev(d(2026, 12, 2), Some(r)); // a Wednesday
-        assert_eq!(occurrences(&e, d(2026, 12, 1), d(2026, 12, 31)), vec![d(2026, 12, 2), d(2026, 12, 7), d(2026, 12, 14), d(2026, 12, 16)]);
+        assert_eq!(
+            occurrences(&e, d(2026, 12, 1), d(2026, 12, 31)),
+            vec![d(2026, 12, 2), d(2026, 12, 7), d(2026, 12, 14), d(2026, 12, 16)]
+        );
         // default weekday = start's weekday, biweekly
         let mut r = Rule::simple(Freq::Weekly);
         r.interval = 2;
         let e = ev(d(2026, 12, 2), Some(r));
-        assert_eq!(occurrences(&e, d(2026, 12, 1), d(2027, 1, 10)), vec![d(2026, 12, 2), d(2026, 12, 16), d(2026, 12, 30)]);
+        assert_eq!(
+            occurrences(&e, d(2026, 12, 1), d(2027, 1, 10)),
+            vec![d(2026, 12, 2), d(2026, 12, 16), d(2026, 12, 30)]
+        );
     }
 
     #[test]
     fn monthly_skips_missing_day_and_yearly_leap() {
         let e = ev(d(2026, 1, 31), Some(Rule::simple(Freq::Monthly)));
-        assert_eq!(occurrences(&e, d(2026, 1, 1), d(2026, 5, 31)), vec![d(2026, 1, 31), d(2026, 3, 31), d(2026, 5, 31)]);
+        assert_eq!(
+            occurrences(&e, d(2026, 1, 1), d(2026, 5, 31)),
+            vec![d(2026, 1, 31), d(2026, 3, 31), d(2026, 5, 31)]
+        );
         let e = ev(d(2024, 2, 29), Some(Rule::simple(Freq::Yearly)));
-        assert_eq!(occurrences(&e, d(2024, 1, 1), d(2032, 12, 31)), vec![d(2024, 2, 29), d(2028, 2, 29), d(2032, 2, 29)]);
+        assert_eq!(
+            occurrences(&e, d(2024, 1, 1), d(2032, 12, 31)),
+            vec![d(2024, 2, 29), d(2028, 2, 29), d(2032, 2, 29)]
+        );
     }
 
     #[test]
@@ -447,7 +488,10 @@ BEGIN:VEVENT\r\nSUMMARY:Sem data\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         assert_eq!((r.freq, r.count, r.byday.clone()), (Freq::Weekly, Some(4), vec![0, 2]));
         assert_eq!(r.exdates, vec![d(2026, 12, 28)]);
         // 22 Tue(start, not in BYDAY -> skipped by rule? start Tuesday: week of 21st gives Mon 21 (<start, dropped), Wed 23)
-        assert_eq!(occurrences(&v[0], d(2026, 12, 1), d(2027, 1, 31)), vec![d(2026, 12, 23), d(2026, 12, 30), d(2027, 1, 4)]);
+        assert_eq!(
+            occurrences(&v[0], d(2026, 12, 1), d(2027, 1, 31)),
+            vec![d(2026, 12, 23), d(2026, 12, 30), d(2027, 1, 4)]
+        );
         assert_eq!(v[1].time, None);
     }
 }

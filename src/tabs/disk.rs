@@ -141,7 +141,16 @@ impl DiskState {
                 let u = pct(used, d.total);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&d.label).strong());
-                    theme::caption(ui, &p, format!("{} usados de {} ({u:.0}%) · {} livres", theme::fmt_bytes(used), theme::fmt_bytes(d.total), theme::fmt_bytes(d.avail)));
+                    theme::caption(
+                        ui,
+                        &p,
+                        format!(
+                            "{} usados de {} ({u:.0}%) · {} livres",
+                            theme::fmt_bytes(used),
+                            theme::fmt_bytes(d.total),
+                            theme::fmt_bytes(d.avail)
+                        ),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add_enabled(self.job.is_none(), egui::Button::new("Escanear")).clicked() {
                             act = Some((root.clone(), true));
@@ -167,7 +176,11 @@ impl DiskState {
     fn job_ui(&mut self, ui: &mut Ui, p: &Palette) {
         theme::titled_card(ui, p, "Scan", |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.root_input).hint_text(r"Pasta ou disco, ex.: C:\Users").desired_width(260.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.root_input)
+                        .hint_text(r"Pasta ou disco, ex.: C:\Users")
+                        .desired_width(260.0),
+                );
                 if ui.add_enabled(self.job.is_none(), egui::Button::new("Escanear pasta")).clicked() {
                     let r = self.root_input.clone();
                     self.start(ui.ctx(), &r);
@@ -214,7 +227,18 @@ impl DiskState {
 
     fn result_ui(&mut self, ui: &mut Ui, p: &Palette) {
         let Some(rep) = self.report.clone() else { return };
-        theme::caption(ui, p, format!("{} · {} · {} em {} arquivos · {}", rep.root, rep.source, theme::fmt_bytes(rep.total), rep.files, rep.scanned_at));
+        theme::caption(
+            ui,
+            p,
+            format!(
+                "{} · {} · {} em {} arquivos · {}",
+                rep.root,
+                rep.source,
+                theme::fmt_bytes(rep.total),
+                rep.files,
+                rep.scanned_at
+            ),
+        );
         // breadcrumb
         let mut go = None;
         ui.horizontal_wrapped(|ui| {
@@ -293,7 +317,12 @@ impl DiskState {
             painter.rect_filled(inner, 0, Color32::from_gray(g));
             if inner.width() > 64.0 && inner.height() > 30.0 {
                 let txt = format!("{}\n{}", it.label, theme::fmt_bytes(it.size));
-                let galley = painter.layout(txt, FontId::proportional(12.0), if it.child.is_some() { p.text } else { p.muted }, inner.width() - 8.0);
+                let galley = painter.layout(
+                    txt,
+                    FontId::proportional(12.0),
+                    if it.child.is_some() { p.text } else { p.muted },
+                    inner.width() - 8.0,
+                );
                 painter.with_clip_rect(inner).galley(inner.left_top() + vec2(4.0, 3.0), galley, p.text);
             }
         }
@@ -301,7 +330,8 @@ impl DiskState {
         let cur_path = self.tree.nodes[self.cur].path.clone();
         if let Some(h) = hover {
             let it = &items[h];
-            let path = it.child.map_or_else(|| format!("{cur_path}  (arquivos soltos)"), |c| self.tree.nodes[c].path.clone());
+            let path =
+                it.child.map_or_else(|| format!("{cur_path}  (arquivos soltos)"), |c| self.tree.nodes[c].path.clone());
             let text = format!("{path}\n{} ({:.1}%)", theme::fmt_bytes(it.size), 100.0 * it.size as f32 / total as f32);
             let resp2 = resp.clone();
             resp2.on_hover_text_at_pointer(text);
@@ -339,22 +369,33 @@ impl DiskState {
     fn confirm_ui(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(path) = self.confirm.clone() else { return };
         let mut close = false;
-        egui::Window::new("Mover para a Lixeira?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label(RichText::new(&path).monospace());
-            theme::caption(ui, p, "O item vai para a Lixeira do Windows e pode ser restaurado de lá. Não é exclusão permanente.");
-            ui.horizontal(|ui| {
-                if ui.button("Mover para a Lixeira").clicked() {
-                    self.msg = Some(match disk::move_to_trash(&path) {
-                        Ok(()) => (format!("Movido para a Lixeira: {path}. Escaneie de novo para atualizar os números."), false),
-                        Err(e) => (format!("Não movido: {e}"), true),
-                    });
-                    close = true;
-                }
-                if ui.button("Cancelar").clicked() {
-                    close = true;
-                }
+        egui::Window::new("Mover para a Lixeira?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new(&path).monospace());
+                theme::caption(
+                    ui,
+                    p,
+                    "O item vai para a Lixeira do Windows e pode ser restaurado de lá. Não é exclusão permanente.",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Mover para a Lixeira").clicked() {
+                        self.msg = Some(match disk::move_to_trash(&path) {
+                            Ok(()) => (
+                                format!("Movido para a Lixeira: {path}. Escaneie de novo para atualizar os números."),
+                                false,
+                            ),
+                            Err(e) => (format!("Não movido: {e}"), true),
+                        });
+                        close = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        close = true;
+                    }
+                });
             });
-        });
         if close {
             self.confirm = None;
         }

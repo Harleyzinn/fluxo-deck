@@ -13,8 +13,7 @@ pub enum Activation {
 }
 
 impl Activation {
-    pub const ALL: [Activation; 4] =
-        [Activation::Tanh, Activation::Relu, Activation::Sigmoid, Activation::LeakyRelu];
+    pub const ALL: [Activation; 4] = [Activation::Tanh, Activation::Relu, Activation::Sigmoid, Activation::LeakyRelu];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -81,10 +80,7 @@ pub struct Cache {
 
 impl Cache {
     pub fn new(sizes: &[usize]) -> Self {
-        Self {
-            z: sizes.iter().map(|&n| vec![0.0; n]).collect(),
-            a: sizes.iter().map(|&n| vec![0.0; n]).collect(),
-        }
+        Self { z: sizes.iter().map(|&n| vec![0.0; n]).collect(), a: sizes.iter().map(|&n| vec![0.0; n]).collect() }
     }
 }
 

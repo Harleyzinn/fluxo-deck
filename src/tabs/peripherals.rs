@@ -17,18 +17,34 @@ fn battery_icon(ui: &mut Ui, p: &Palette, pct: Option<u8>, charging: bool, size:
     let pt = ui.painter();
     let body = Rect::from_min_max(r.min, Pos2::new(r.max.x - size.y * 0.18, r.max.y));
     pt.rect_stroke(body, 3, Stroke::new(1.5, p.text), StrokeKind::Inside);
-    pt.rect_filled(Rect::from_center_size(Pos2::new(r.max.x - size.y * 0.08, r.center().y), vec2(size.y * 0.16, size.y * 0.4)), 1, p.text);
+    pt.rect_filled(
+        Rect::from_center_size(Pos2::new(r.max.x - size.y * 0.08, r.center().y), vec2(size.y * 0.16, size.y * 0.4)),
+        1,
+        p.text,
+    );
     if let Some(v) = pct {
         let inner = body.shrink(3.0);
         let w = inner.width() * f32::from(v.min(100)) / 100.0;
-        pt.rect_filled(Rect::from_min_size(inner.min, vec2(w, inner.height())), 1, if v <= 20 { p.text } else { p.muted });
+        pt.rect_filled(
+            Rect::from_min_size(inner.min, vec2(w, inner.height())),
+            1,
+            if v <= 20 { p.text } else { p.muted },
+        );
     }
     if charging {
         let c = body.center();
         let h = body.height() * 0.35;
         // bolt: black outline over white so it reads on both fill states
         for (col, wd) in [(Color32::BLACK, 4.0), (Color32::WHITE, 1.8)] {
-            pt.add(Shape::line(vec![c + vec2(h * 0.3, -h), c + vec2(-h * 0.4, h * 0.1), c + vec2(h * 0.4, -h * 0.1), c + vec2(-h * 0.3, h)], Stroke::new(wd, col)));
+            pt.add(Shape::line(
+                vec![
+                    c + vec2(h * 0.3, -h),
+                    c + vec2(-h * 0.4, h * 0.1),
+                    c + vec2(h * 0.4, -h * 0.1),
+                    c + vec2(-h * 0.3, h),
+                ],
+                Stroke::new(wd, col),
+            ));
         }
     }
 }
@@ -44,10 +60,12 @@ fn role_icon(ui: &mut Ui, p: &Palette, role: Role, r: f32) {
             pt.line_segment([u(-0.5, -0.2), u(0.5, -0.2)], s);
         }
         Role::Headset => {
-            let arc: Vec<Pos2> = (0..=12).map(|i| {
-                let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
-                u(0.75 * a.cos(), 0.1 + 0.85 * a.sin())
-            }).collect();
+            let arc: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+                    u(0.75 * a.cos(), 0.1 + 0.85 * a.sin())
+                })
+                .collect();
             pt.add(Shape::line(arc, s));
             for x in [-0.75, 0.75] {
                 pt.rect_filled(Rect::from_center_size(u(x, 0.25), vec2(r * 0.45, r * 0.8)), 3, p.text);
@@ -77,7 +95,11 @@ fn device_card(ui: &mut Ui, p: &Palette, d: &Device, at: &str) {
                 theme::caption(ui, p, if d.id.is_empty() { kind.to_string() } else { format!("{kind} · {}", d.id) });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(theme::big(level_text(d), if d.pct.is_some() { 26.0 } else { 16.0 }, if d.pct.is_some() { p.text } else { p.muted }));
+                ui.label(theme::big(
+                    level_text(d),
+                    if d.pct.is_some() { 26.0 } else { 16.0 },
+                    if d.pct.is_some() { p.text } else { p.muted },
+                ));
                 battery_icon(ui, p, d.pct, d.charging == Some(true), vec2(40.0, 20.0));
             });
         });

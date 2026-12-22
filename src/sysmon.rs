@@ -6,9 +6,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sysinfo::{
-    Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System,
-};
+use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub const HIST_LEN: usize = 120;
 const SLOW_EVERY: Duration = Duration::from_secs(3);
@@ -243,7 +241,9 @@ fn run(
                 c.refresh(true);
                 snap.temps = c
                     .iter()
-                    .filter_map(|c| c.temperature().filter(|t| t.is_finite() && *t > 0.0).map(|t| (c.label().to_string(), t)))
+                    .filter_map(|c| {
+                        c.temperature().filter(|t| t.is_finite() && *t > 0.0).map(|t| (c.label().to_string(), t))
+                    })
                     .take(6)
                     .collect();
             }

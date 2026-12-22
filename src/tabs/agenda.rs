@@ -1,7 +1,7 @@
 //! Agenda tab: month grid, day list, event form, .ics import/feed, reminders, plus habit tracker.
 
 use super::Cx;
-use crate::agenda::{self, AgendaData, Event, Freq, Habit, Rule, FeedCmd, FeedResult, MONTHS, WD_SHORT};
+use crate::agenda::{self, AgendaData, Event, FeedCmd, FeedResult, Freq, Habit, MONTHS, Rule, WD_SHORT};
 use crate::store;
 use crate::theme::{self, Palette};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime};
@@ -200,9 +200,16 @@ impl AgendaState {
             let (Some(t), Some(m)) = (o.time, o.remind) else { continue };
             let start = o.date.and_time(t);
             let key = format!("{}|{}|{}", o.date, o.key_id, t.format("%H:%M"));
-            if start - Duration::minutes(i64::from(m)) <= now && now < start + Duration::minutes(i64::from(o.dur.max(1))) && !self.data.fired.contains(&key) {
+            if start - Duration::minutes(i64::from(m)) <= now
+                && now < start + Duration::minutes(i64::from(o.dur.max(1)))
+                && !self.data.fired.contains(&key)
+            {
                 let left = (start - now).num_minutes();
-                let when = if left > 0 { format!("em {left} min ({})", t.format("%H:%M")) } else { format!("agora ({})", t.format("%H:%M")) };
+                let when = if left > 0 {
+                    format!("em {left} min ({})", t.format("%H:%M"))
+                } else {
+                    format!("agora ({})", t.format("%H:%M"))
+                };
                 fire.push((key, format!("{} · {when}", o.title)));
             }
         }
@@ -242,14 +249,19 @@ impl AgendaState {
     /// In-app reminder banner; call at the top of the central panel.
     pub fn banner(&mut self, ui: &mut Ui, p: &Palette) {
         let Some(msg) = self.alert.clone() else { return };
-        egui::Frame::new().fill(p.card).stroke(Stroke::new(1.5, p.text)).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Lembrete: {msg}")).strong().color(p.text));
-                if ui.button("Dispensar").clicked() {
-                    self.alert = None;
-                }
+        egui::Frame::new()
+            .fill(p.card)
+            .stroke(Stroke::new(1.5, p.text))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Lembrete: {msg}")).strong().color(p.text));
+                    if ui.button("Dispensar").clicked() {
+                        self.alert = None;
+                    }
+                });
             });
-        });
         ui.add_space(6.0);
     }
 
@@ -312,10 +324,26 @@ impl AgendaState {
                             ui.painter().rect_stroke(cell, 6, Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
                         }
                         let in_month = d.month() == self.ym.1;
-                        let col = if is_today { Color32::BLACK } else if in_month { p.text } else { p.border };
-                        ui.painter().text(cell.center_top() + vec2(0.0, 6.0), Align2::CENTER_TOP, d.day().to_string(), FontId::proportional(14.0), col);
+                        let col = if is_today {
+                            Color32::BLACK
+                        } else if in_month {
+                            p.text
+                        } else {
+                            p.border
+                        };
+                        ui.painter().text(
+                            cell.center_top() + vec2(0.0, 6.0),
+                            Align2::CENTER_TOP,
+                            d.day().to_string(),
+                            FontId::proportional(14.0),
+                            col,
+                        );
                         if occ.iter().any(|o| o.date == d) {
-                            ui.painter().circle_filled(cell.center_bottom() - vec2(0.0, 7.0), 2.5, if is_today { Color32::BLACK } else { p.muted });
+                            ui.painter().circle_filled(
+                                cell.center_bottom() - vec2(0.0, 7.0),
+                                2.5,
+                                if is_today { Color32::BLACK } else { p.muted },
+                            );
                         }
                         if resp.clicked() {
                             self.sel = d;
@@ -330,7 +358,8 @@ impl AgendaState {
     }
 
     fn day_card(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
-        let title = format!("{} {}", WD_SHORT[self.sel.weekday().num_days_from_monday() as usize], self.sel.format("%d/%m/%Y"));
+        let title =
+            format!("{} {}", WD_SHORT[self.sel.weekday().num_days_from_monday() as usize], self.sel.format("%d/%m/%Y"));
         theme::titled_card(ui, p, &title, |ui| {
             let items = self.range(self.sel, self.sel);
             let (mut edit, mut del) = (None, None);
@@ -453,9 +482,12 @@ impl AgendaState {
             (None, _) => f.err = Some("Data inválida (use AAAA-MM-DD).".into()),
             (_, None) => f.err = Some("Hora inválida (use HH:MM).".into()),
             (Some(date), Some(t)) => {
-                let (title, dur, repeat, orig, idx) = (f.title.trim().to_string(), f.dur, f.repeat, f.orig_repeat, f.idx);
+                let (title, dur, repeat, orig, idx) =
+                    (f.title.trim().to_string(), f.dur, f.repeat, f.orig_repeat, f.idx);
                 let remind = f.remind.then_some(f.remind_min);
-                let new_rule = [None, Some(Freq::Daily), Some(Freq::Weekly), Some(Freq::Monthly), Some(Freq::Yearly)][repeat.min(4)].map(Rule::simple);
+                let new_rule = [None, Some(Freq::Daily), Some(Freq::Weekly), Some(Freq::Monthly), Some(Freq::Yearly)]
+                    [repeat.min(4)]
+                .map(Rule::simple);
                 self.form = None;
                 match idx.filter(|i| *i < self.data.events.len()) {
                     Some(i) => {
@@ -467,7 +499,16 @@ impl AgendaState {
                     }
                     None => {
                         let id = self.next_id();
-                        self.data.events.push(Event { id, title, date, time: t, dur_min: dur, rule: new_rule, remind, ..Event::default() });
+                        self.data.events.push(Event {
+                            id,
+                            title,
+                            date,
+                            time: t,
+                            dur_min: dur,
+                            rule: new_rule,
+                            remind,
+                            ..Event::default()
+                        });
                     }
                 }
                 self.sel = date;
@@ -480,13 +521,22 @@ impl AgendaState {
     fn import_card(&mut self, ui: &mut Ui, p: &Palette) {
         theme::titled_card(ui, p, "Importar calendário (.ics)", |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.import_path).hint_text(r"Caminho do arquivo, ex.: C:\Users\eu\agenda.ics").desired_width(380.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.import_path)
+                        .hint_text(r"Caminho do arquivo, ex.: C:\Users\eu\agenda.ics")
+                        .desired_width(380.0),
+                );
                 if ui.button("Importar arquivo").clicked() {
                     self.import_file();
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.url_draft).password(true).hint_text("URL privada .ics (somente leitura)").desired_width(380.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.url_draft)
+                        .password(true)
+                        .hint_text("URL privada .ics (somente leitura)")
+                        .desired_width(380.0),
+                );
                 if ui.button("Salvar e atualizar").clicked() {
                     self.data.feed_url = self.url_draft.trim().to_string();
                     if self.data.feed_url.is_empty() {
@@ -500,7 +550,15 @@ impl AgendaState {
                 ui.label(RichText::new(m).small().color(p.muted));
             } else if !self.data.feed_url.is_empty() {
                 let age = chrono::Utc::now().timestamp() - self.data.feed_ts;
-                theme::caption(ui, p, format!("feed: {} eventos · atualizado há {} min · renova a cada hora", self.data.feed.len(), (age / 60).max(0)));
+                theme::caption(
+                    ui,
+                    p,
+                    format!(
+                        "feed: {} eventos · atualizado há {} min · renova a cada hora",
+                        self.data.feed.len(),
+                        (age / 60).max(0)
+                    ),
+                );
             }
         });
     }
@@ -529,7 +587,9 @@ impl AgendaState {
     fn habits_card_full(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
         theme::titled_card(ui, p, "Hábitos", |ui| {
             ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.new_habit).hint_text("Novo hábito…").desired_width(260.0));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_habit).hint_text("Novo hábito…").desired_width(260.0),
+                );
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.button("Adicionar").clicked() || enter) && !self.new_habit.trim().is_empty() {
                     let id = self.next_id();
@@ -577,7 +637,12 @@ impl AgendaState {
     pub fn next_events_card(&self, ui: &mut Ui, p: &Palette, now: DateTime<Local>) {
         theme::titled_card(ui, p, "Próximos eventos", |ui| {
             let (today, t) = (now.date_naive(), now.time());
-            let next: Vec<Occ> = self.range(today, today + Duration::days(14)).into_iter().filter(|o| o.date > today || o.time.is_none_or(|x| x >= t)).take(4).collect();
+            let next: Vec<Occ> = self
+                .range(today, today + Duration::days(14))
+                .into_iter()
+                .filter(|o| o.date > today || o.time.is_none_or(|x| x >= t))
+                .take(4)
+                .collect();
             if next.is_empty() {
                 theme::caption(ui, p, "nada nos próximos 14 dias");
             }
@@ -623,7 +688,6 @@ fn toggle_today(h: &mut Habit, today: NaiveDate) {
     }
 }
 
-
 /// 12 weeks x 7 days, Monday-first columns, ending with the current week.
 fn heatmap(ui: &mut Ui, p: &Palette, done: &std::collections::BTreeSet<NaiveDate>, today: NaiveDate) {
     const CELL: f32 = 12.0;
@@ -640,7 +704,12 @@ fn heatmap(ui: &mut Ui, p: &Palette, done: &std::collections::BTreeSet<NaiveDate
             let col = if done.contains(&date) { p.text } else { Color32::from_gray(0x22) };
             ui.painter().rect_filled(Rect::from_min_size(min, vec2(CELL, CELL)), 2, col);
             if date == today {
-                ui.painter().rect_stroke(Rect::from_min_size(min, vec2(CELL, CELL)), 2, Stroke::new(1.0, p.muted), egui::StrokeKind::Outside);
+                ui.painter().rect_stroke(
+                    Rect::from_min_size(min, vec2(CELL, CELL)),
+                    2,
+                    Stroke::new(1.0, p.muted),
+                    egui::StrokeKind::Outside,
+                );
             }
         }
     }

@@ -8,15 +8,15 @@ pub mod agenda;
 pub mod disk;
 pub mod focus;
 pub mod hardware;
-pub mod media;
 pub mod home;
+pub mod media;
 pub mod neural;
 pub mod notes;
 pub mod peripherals;
 pub mod settings;
 pub mod system;
-pub mod weather;
 pub mod tools;
+pub mod weather;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
