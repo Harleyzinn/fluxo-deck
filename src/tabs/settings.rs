@@ -2,8 +2,8 @@
 
 use super::Cx;
 use crate::store::Settings;
-use crate::theme::{self, ACCENTS};
-use eframe::egui::{self, RichText, Ui};
+use crate::theme::{self, ACCENTS, Palette, THEMES};
+use eframe::egui::{self, RichText, Sense, Stroke, Ui, vec2};
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Changes {
@@ -15,6 +15,38 @@ pub struct Changes {
     pub autostart: bool,
     /// anything at all changed (needs saving)
     pub any: bool,
+}
+
+/// Miniature of a theme: its background, a card, two text lines and the accent.
+fn theme_swatch(ui: &mut Ui, p: &Palette, look: &Palette, name: &str, sel: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(112.0, 74.0), Sense::click());
+    let pt = ui.painter();
+    let mini = egui::Rect::from_min_size(rect.min, vec2(rect.width(), 52.0));
+    pt.rect_filled(mini, 8, look.bg);
+    let card = mini.shrink2(vec2(10.0, 9.0));
+    pt.rect(card, 5, look.card, Stroke::new(1.0, look.border), egui::StrokeKind::Inside);
+    let line = |x: f32, y: f32, w: f32, col| {
+        pt.rect_filled(egui::Rect::from_min_size(card.min + vec2(x, y), vec2(w, 4.0)), 2, col);
+    };
+    line(8.0, 8.0, 44.0, look.text);
+    line(8.0, 16.0, 30.0, look.muted);
+    line(8.0, 25.0, 60.0, look.accent);
+    let (w, col) = if sel {
+        (2.0, p.accent)
+    } else if resp.hovered() {
+        (1.0, p.text)
+    } else {
+        (1.0, p.border)
+    };
+    pt.rect_stroke(mini, 8, Stroke::new(w, col), egui::StrokeKind::Inside);
+    pt.text(
+        egui::pos2(rect.center().x, rect.bottom()),
+        egui::Align2::CENTER_BOTTOM,
+        name,
+        egui::FontId::proportional(12.0),
+        if sel { p.text } else { p.muted },
+    );
+    resp.clicked()
 }
 
 pub fn show(
@@ -32,16 +64,23 @@ pub fn show(
         ui.columns(2, |cols| {
             let ui = &mut cols[0];
             theme::titled_card(ui, &p, "Aparência", |ui| {
+                ui.label("Tema");
+                ui.horizontal_wrapped(|ui| {
+                    for (i, t) in THEMES.iter().enumerate() {
+                        let look = Palette::new(&Settings { theme: i, accent: 0, ..Settings::default() });
+                        if theme_swatch(ui, &p, &look, t.name, s.theme == i) && s.theme != i {
+                            s.theme = i;
+                            ch.theme = true;
+                        }
+                    }
+                });
                 ui.label("Cor de destaque");
-                ui.horizontal(|ui| {
-                    for (i, (name, col)) in ACCENTS.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (name, _)) in ACCENTS.iter().enumerate() {
+                        let col = Palette::new(&Settings { theme: s.theme, accent: i, ..Settings::default() }).accent;
                         let sel = s.accent == i;
-                        let b = egui::Button::new(RichText::new(*name).color(if sel {
-                            egui::Color32::BLACK
-                        } else {
-                            *col
-                        }))
-                        .fill(if sel { *col } else { p.card });
+                        let text = RichText::new(*name).color(if sel { theme::ink(col) } else { col });
+                        let b = egui::Button::new(text).fill(if sel { col } else { p.card });
                         if ui.add(b).clicked() && !sel {
                             s.accent = i;
                             ch.theme = true;
@@ -113,7 +152,7 @@ pub fn show(
             ui.add_space(4.0);
             theme::titled_card(ui, &p, "Atalhos do teclado", |ui| {
                 for (k, what) in [
-                    ("Ctrl+K", "busca rápida, contas, timer e tarefas"),
+                    ("Ctrl+K", "busca, contas, unidades, timer, tarefas, senha e temas"),
                     ("Ctrl+1 a 9", "vai direto para a aba"),
                     ("F10", "modo relógio"),
                     ("F11", "tela cheia"),
@@ -140,6 +179,16 @@ pub fn show(
                     ui.add(egui::Slider::new(&mut s.pomo_long, 1..=60).suffix(" min").text("pausa longa")).changed();
                 ch.any |=
                     ui.add(egui::Slider::new(&mut s.pomo_cycles, 2..=8).text("sessões até a pausa longa")).changed();
+                ui.horizontal(|ui| {
+                    ui.label("Lembrar de fazer pausa a cada");
+                    ch.any |= ui
+                        .add(
+                            egui::DragValue::new(&mut s.break_every_min)
+                                .range(0..=240)
+                                .custom_formatter(|v, _| if v < 1.0 { "nunca".into() } else { format!("{v:.0} min") }),
+                        )
+                        .changed();
+                });
                 ch.any |= ui.checkbox(&mut s.notify_windows, "Notificação do Windows").changed();
             });
             ui.add_space(4.0);

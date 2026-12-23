@@ -34,6 +34,20 @@ fn coin_name(code: &str) -> &'static str {
     COINS.iter().find(|c| c.0 == code).map_or("", |c| c.1)
 }
 
+/// Code for what people type: "usd", "dolares", "r$".
+fn coin_code(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "real" | "reais" | "brl" | "r$" => "BRL",
+        "dolar" | "dolares" | "us$" => "USD",
+        "euro" | "euros" => "EUR",
+        "libra" | "libras" => "GBP",
+        "iene" | "ienes" => "JPY",
+        "peso" | "pesos" => "ARS",
+        "bitcoin" | "bitcoins" => "BTC",
+        n => COINS.iter().find(|c| c.0.eq_ignore_ascii_case(n))?.0,
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Quote {
@@ -233,6 +247,18 @@ impl MarketState {
         let _ = self.tx.send(Cmd::Quit);
     }
 
+    /// "100 usd em brl" (lowercase, no accents) with the quotes on hand -> ("565,99", "BRL").
+    pub fn convert(&self, text: &str) -> Option<(String, &'static str)> {
+        let (v, from, to) = crate::convert::split(text)?;
+        let rate = |name: &str| {
+            let code = coin_code(name)?;
+            let bid = if code == "BRL" { 1.0 } else { self.data.quotes.get(code)?.bid };
+            (bid > 0.0).then_some((code, bid))
+        };
+        let ((_, a), (code, b)) = (rate(from)?, rate(to)?);
+        Some((brl(v * a / b), code))
+    }
+
     fn status(&self) -> String {
         let when = chrono::DateTime::from_timestamp(self.data.ts, 0)
             .filter(|_| self.data.ts > 0)
@@ -392,6 +418,21 @@ mod tests {
         assert!(parse_days(&j).expect("parse").len() > 10);
         // Clima shares the client
         assert!(!crate::weather::search_places("São Paulo").expect("geocoding").is_empty());
+    }
+
+    #[test]
+    fn typed_conversion() {
+        let (tx, rx) = (mpsc::channel().0, mpsc::channel().1);
+        let mut data = MarketData::default();
+        data.quotes.insert("USD".into(), Quote { bid: 5.0, ..Quote::default() });
+        data.quotes.insert("BTC".into(), Quote { bid: 250_000.0, ..Quote::default() });
+        let (path, amount, conv) = (PathBuf::new(), String::new(), String::new());
+        let m = MarketState { data, path, tx, rx, err: None, busy: false, amount, conv, to_brl: true };
+        assert_eq!(m.convert("100 usd em brl"), Some(("500,00".into(), "BRL")));
+        assert_eq!(m.convert("1.000 reais em dolares"), Some(("200,00".into(), "USD")));
+        assert_eq!(m.convert("1 btc em usd"), Some(("50.000,00".into(), "USD")));
+        assert_eq!(m.convert("10 eur em brl"), None); // no quote on hand
+        assert_eq!(m.convert("10 km em mi"), None);
     }
 
     #[test]

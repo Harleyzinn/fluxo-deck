@@ -102,6 +102,8 @@ pub struct FocusState {
     watch_start: Option<Instant>,
     watch_acc: Duration,
     pub alert: Option<String>,
+    /// at the PC without a pause since
+    sitting_since: Option<Instant>,
     tz_input: String,
     tz_error: Option<String>,
 }
@@ -120,6 +122,7 @@ impl Default for FocusState {
             watch_start: None,
             watch_acc: Duration::ZERO,
             alert: None,
+            sitting_since: None,
             tz_input: String::new(),
             tz_error: None,
         }
@@ -204,6 +207,25 @@ impl FocusState {
             fired = true;
         }
         fired
+    }
+
+    /// Break reminder: true once `every` minutes passed since the last pause. Five idle minutes count as a pause.
+    pub fn break_due(&mut self, now: Instant, every: u32, idle: Duration) -> bool {
+        if every == 0 {
+            self.sitting_since = None;
+            return false;
+        }
+        let since = *self.sitting_since.get_or_insert(now);
+        if idle >= mins(5) {
+            self.sitting_since = Some(now);
+            return false;
+        }
+        if now.saturating_duration_since(since) < mins(every) {
+            return false;
+        }
+        self.sitting_since = Some(now);
+        self.alert = Some("Hora de uma pausa: levante, alongue e beba água".into());
+        true
     }
 
     /// Time until the earliest running countdown ends.
@@ -467,5 +489,21 @@ mod tests {
         f.start_timer(Duration::from_secs(90));
         assert_eq!((f.timer_min, f.timer_sec), (1, 30));
         assert!(f.next_deadline(Instant::now()).is_some_and(|d| d.as_secs() >= 88));
+    }
+
+    #[test]
+    fn break_reminder() {
+        let mut f = FocusState::default();
+        let t0 = Instant::now();
+        let at = |m| t0 + mins(m);
+        let busy = Duration::ZERO;
+        assert!(!f.break_due(t0, 0, busy)); // off
+        assert!(!f.break_due(t0, 50, busy));
+        assert!(!f.break_due(at(49), 50, busy));
+        assert!(f.break_due(at(50), 50, busy) && f.alert.is_some());
+        assert!(!f.break_due(at(51), 50, busy)); // once per period
+        assert!(!f.break_due(at(90), 50, mins(6))); // away from the PC: starts over
+        assert!(!f.break_due(at(130), 50, busy));
+        assert!(f.break_due(at(140), 50, busy));
     }
 }

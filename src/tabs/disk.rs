@@ -7,7 +7,7 @@ use crate::disk::{self, DiskCfg, wiztree};
 use crate::store;
 use crate::sysmon::pct;
 use crate::theme::{self, Palette};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, vec2};
+use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, Ui, vec2};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::TryRecvError;
@@ -312,9 +312,9 @@ impl DiskState {
             if inner.width() < 1.0 || inner.height() < 1.0 {
                 continue;
             }
-            let base = if it.child.is_some() { 30 + (i as u32 * 29 % 45) as u8 } else { 18 };
+            let base = if it.child.is_some() { 17 + (i as u32 * 29 % 45) as u8 } else { 5 };
             let g = if hover == Some(i) { base + 55 } else { base };
-            painter.rect_filled(inner, 0, Color32::from_gray(g));
+            painter.rect_filled(inner, 0, p.shade(g));
             if inner.width() > 64.0 && inner.height() > 30.0 {
                 let txt = format!("{}\n{}", it.label, theme::fmt_bytes(it.size));
                 let galley = painter.layout(
@@ -413,7 +413,7 @@ fn ext_bar(ui: &mut Ui, p: &Palette, rep: &Report) {
     for (i, (_, s)) in rep.by_ext.iter().enumerate() {
         let w = rect.width() * *s as f32 / sum as f32;
         let r = Rect::from_min_size(egui::pos2(x, rect.top()), vec2(w, rect.height()));
-        ui.painter().rect_filled(r.shrink2(vec2(0.5, 0.0)), 0, Color32::from_gray(70 + (i as u32 * 47 % 150) as u8));
+        ui.painter().rect_filled(r.shrink2(vec2(0.5, 0.0)), 0, p.shade(65 + (i as u32 * 47 % 150) as u8));
         x += w;
     }
     for (e, s) in rep.by_ext.iter().take(8) {

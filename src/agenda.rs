@@ -166,6 +166,42 @@ pub struct AgendaData {
     pub fired: Vec<String>,
     pub habits: Vec<Habit>,
     pub next_id: u64,
+    pub countdowns: Vec<Countdown>,
+}
+
+/// A date the user is waiting for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Countdown {
+    pub name: String,
+    pub date: NaiveDate,
+}
+
+impl Countdown {
+    pub fn label(&self, today: NaiveDate) -> String {
+        match (self.date - today).num_days() {
+            0 => "é hoje".into(),
+            1 => "falta 1 dia".into(),
+            -1 => "foi ontem".into(),
+            n if n > 0 => format!("faltam {n} dias"),
+            n => format!("há {} dias", -n),
+        }
+    }
+}
+
+/// "25/12/2026", "25/12" (the next one) or "2026-12-25".
+pub fn parse_user_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let s = s.trim();
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        return Some(d).filter(|d| (1971..2200).contains(&d.year()));
+    }
+    let mut parts = s.split('/').map(|p| p.trim().parse::<u32>().ok());
+    let (d, m) = (parts.next()??, parts.next()??);
+    match (parts.next(), parts.next()) {
+        // eight years always include a 29/02
+        (None, _) => (0..=8).filter_map(|i| NaiveDate::from_ymd_opt(today.year() + i, m, d)).find(|x| *x >= today),
+        (Some(y), None) => NaiveDate::from_ymd_opt(y.filter(|y| (1971..2200).contains(y))? as i32, m, d),
+        _ => None,
+    }
 }
 
 // ------------------------------------------------------------------ ICS
@@ -383,6 +419,28 @@ pub fn spawn_feed(ctx: eframe::egui::Context) -> (Sender<FeedCmd>, Receiver<Feed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countdowns() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).expect("date");
+        let today = day(2026, 12, 22);
+        for (s, want) in [
+            ("25/12", Some(day(2026, 12, 25))),
+            ("1/1", Some(day(2027, 1, 1))),
+            ("29/02", Some(day(2028, 2, 29))),
+            (" 05/03/2027 ", Some(day(2027, 3, 5))),
+            ("2027-03-05", Some(day(2027, 3, 5))),
+            ("31/02", None),
+            ("25/12/26", None),
+            ("natal", None),
+            ("1/2/2027/4", None),
+        ] {
+            assert_eq!(parse_user_date(s, today), want, "{s}");
+        }
+        let label = |d| Countdown { name: String::new(), date: d }.label(today);
+        assert_eq!((label(today), label(day(2026, 12, 25))), ("é hoje".into(), "faltam 3 dias".into()));
+        assert_eq!((label(day(2026, 12, 23)), label(day(2026, 12, 20))), ("falta 1 dia".into(), "há 2 dias".into()));
+    }
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).expect("date")

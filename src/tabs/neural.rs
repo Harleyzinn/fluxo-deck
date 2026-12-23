@@ -6,7 +6,7 @@ use crate::nn::data::Dataset;
 use crate::nn::net::{Activation, Mlp};
 use crate::nn::train::{MAX_HIDDEN_LAYERS, MAX_NEURONS, NnConfig, Optimizer};
 use crate::nn::worker::{Cmd, GRID, Snapshot, Worker};
-use crate::theme::{self, NEG, POS, Palette};
+use crate::theme::{self, Palette};
 use eframe::egui::{
     self, Align2, Color32, ColorImage, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Ui, pos2, vec2,
@@ -98,7 +98,12 @@ impl NeuralState {
             }
             if self.show_test {
                 for s in &self.snap.test {
-                    painter.circle(to_screen(s.x, s.y), r, pt_color(s.label), Stroke::new(2.0, NEG));
+                    painter.circle(
+                        to_screen(s.x, s.y),
+                        r,
+                        pt_color(s.label),
+                        Stroke::new(2.0, Color32::from_gray(0x8A)),
+                    );
                 }
             }
         }
@@ -248,9 +253,9 @@ impl NeuralState {
                 stat(ui, p, "ÉPOCA", tr.epoch.to_string(), p.text);
                 stat(ui, p, "PASSOS", tr.steps.to_string(), p.text);
                 stat(ui, p, "LOSS TREINO", format!("{:.4}", m.train_loss), p.accent);
-                stat(ui, p, "LOSS TESTE", format!("{:.4}", m.test_loss), NEG);
+                stat(ui, p, "LOSS TESTE", format!("{:.4}", m.test_loss), p.muted);
                 stat(ui, p, "ACC TREINO", format!("{:.1}%", m.train_acc * 100.0), p.accent);
-                stat(ui, p, "ACC TESTE", format!("{:.1}%", m.test_acc * 100.0), NEG);
+                stat(ui, p, "ACC TESTE", format!("{:.1}%", m.test_acc * 100.0), p.muted);
                 stat(ui, p, "PARÂMETROS", tr.net.params.len().to_string(), p.muted);
             });
             if let Some(s) = &tr.error {
@@ -332,7 +337,7 @@ fn curves(
         Some((lo, hi)) => plot = plot.include_y(lo).include_y(hi),
         None => plot = plot.include_y(0.0),
     }
-    let (c1, c2) = (p.accent, NEG);
+    let (c1, c2) = (p.accent, p.muted);
     plot.show(ui, |pu| {
         pu.line(Line::new("treino", PlotPoints::from_iter(train)).color(c1).width(2.0));
         pu.line(Line::new("teste", PlotPoints::from_iter(test)).color(c2).width(2.0));
@@ -399,7 +404,7 @@ fn paint_net(ui: &mut Ui, rect: Rect, p: &Palette, net: &Mlp, probe: [f64; 2]) -
             for i in 0..net.sizes[l] {
                 let w = net.weight(l, j, i);
                 let (a, b) = (pos(l, i), pos(l + 1, j));
-                let col = if w < 0.0 { NEG } else { POS };
+                let col = if w < 0.0 { p.muted } else { p.text };
                 let width = 0.5 + (w.abs().min(4.0) as f32) * 1.6;
                 painter.line_segment([a, b], Stroke::new(width, col.gamma_multiply(0.72)));
                 if let Some(h) = hover {
@@ -432,7 +437,7 @@ fn paint_net(ui: &mut Ui, rect: Rect, p: &Palette, net: &Mlp, probe: [f64; 2]) -
             };
             let center = pos(c, i);
             let fill = theme::diverging(v);
-            let tc = if fill.r() > 140 { Color32::BLACK } else { Color32::WHITE };
+            let tc = theme::ink(fill);
             painter.circle_filled(center, radius, fill);
             let ring = if c == 0 { p.muted } else { theme::diverging(net.bias(c - 1, i) / 2.0) };
             painter.circle_stroke(center, radius, Stroke::new(2.0, ring));

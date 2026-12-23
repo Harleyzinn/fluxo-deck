@@ -1,8 +1,9 @@
-//! Utility tools: launchers, clipboard history, latency monitor.
+//! Utility tools: launchers, clipboard history, latency monitor, speed test.
 
 pub mod clipboard;
 pub mod launcher;
 pub mod ping;
+pub mod speed;
 
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;

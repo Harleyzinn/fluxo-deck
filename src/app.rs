@@ -5,8 +5,8 @@ use crate::store::{self, Settings};
 use crate::sysmon::{Sampler, SysSnapshot};
 use crate::tabs::media::MediaState;
 use crate::tabs::{
-    self, Cx, Tab, agenda::AgendaState, focus::FocusState, market::MarketState, neural::NeuralState, notes::NotesState,
-    weather::WeatherState,
+    self, Cx, Tab, agenda::AgendaState, focus::FocusState, market::MarketState, neural::NeuralState, news::NewsState,
+    notes::NotesState, usage::UsageState, weather::WeatherState,
 };
 use crate::theme::{self, Palette};
 use eframe::egui::{
@@ -33,6 +33,10 @@ pub struct DeckApp {
     periph: crate::periph::PeriphSampler,
     weather: WeatherState,
     market: MarketState,
+    news: NewsState,
+    usage: UsageState,
+    /// when to turn the PC off, and whether the last-minute warning was given
+    shutdown: Option<(Instant, bool)>,
     command: crate::command::CommandBox,
     /// full-window clock; Some(true) = opened by idleness, so any input closes it
     clock: Option<bool>,
@@ -49,6 +53,37 @@ pub struct DeckApp {
     updater: crate::update::Updater,
 }
 
+#[derive(Debug, PartialEq)]
+enum Step {
+    Wait,
+    Warn,
+    Go,
+    /// the PC slept through the moment: turning off right after waking up would be a nasty surprise
+    Missed,
+}
+
+fn shutdown_step(at: Instant, warned: bool, now: Instant) -> Step {
+    let minute = Duration::from_secs(60);
+    if now.saturating_duration_since(at) > minute {
+        Step::Missed
+    } else if !warned && at.saturating_duration_since(now) <= minute {
+        Step::Warn // also when late, so there is always a warning before turning off
+    } else if now >= at {
+        Step::Go
+    } else {
+        Step::Wait
+    }
+}
+
+/// Own thread: the toast call can block; failure only goes to crash.log.
+fn toast(msg: String) {
+    std::thread::spawn(move || {
+        if let Err(e) = notify_rust::Notification::new().summary("Fluxo Deck").body(&msg).show() {
+            store::log_line(&format!("toast failed: {e}"));
+        }
+    });
+}
+
 impl DeckApp {
     pub fn new(cc: &eframe::CreationContext<'_>, mut settings: Settings, mut warnings: Vec<String>) -> Self {
         let dir = store::data_dir();
@@ -60,6 +95,10 @@ impl DeckApp {
             AgendaState::load(dir.join("agenda.json"), cc.egui_ctx.clone(), chrono::Local::now().date_naive());
         warnings.extend(w);
         let (market, w) = MarketState::load(dir.join("quotes.json"), cc.egui_ctx.clone());
+        warnings.extend(w);
+        let (news, w) = NewsState::load(dir.join("news.json"));
+        warnings.extend(w);
+        let (usage, w) = UsageState::load(dir.join("usage.json"));
         warnings.extend(w);
         let (focus, w) = FocusState::load(dir.join("focus.json"));
         warnings.extend(w);
@@ -87,6 +126,9 @@ impl DeckApp {
             notes,
             weather,
             market,
+            news,
+            usage,
+            shutdown: None,
             command: Default::default(),
             clock: None,
             autostart: crate::win::autostart(),
@@ -206,11 +248,11 @@ impl DeckApp {
                         let r = ui.interact(b, ui.scope_id().with(("tb_btn", i)), Sense::click());
                         let close_hot = icon == Icon::Close && r.hovered();
                         if close_hot {
-                            ui.painter().rect_filled(b, 0, Color32::WHITE);
+                            ui.painter().rect_filled(b, 0, pal.text);
                         } else if r.hovered() {
                             ui.painter().rect_filled(b, 0, pal.card);
                         }
-                        let col = if close_hot { Color32::BLACK } else { pal.text };
+                        let col = if close_hot { pal.bg } else { pal.text };
                         theme::draw_icon(ui.painter(), b.center(), 5.0, icon, col);
                         if r.clicked() {
                             ctx.send_viewport_cmd(cmd);
@@ -295,42 +337,80 @@ impl DeckApp {
             ui.add_space(6.0);
         }
         self.agenda.banner(ui, &pal);
+        if let Some((at, _)) = self.shutdown {
+            let left = at.saturating_duration_since(Instant::now()).as_secs();
+            Frame::new()
+                .fill(pal.card)
+                .stroke(Stroke::new(1.5, if left < 60 { pal.danger } else { pal.border }))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("O PC vai desligar em {}", theme::fmt_clock(left))).strong());
+                        if ui.button("Cancelar").clicked() {
+                            self.shutdown = None;
+                        }
+                        theme::caption(ui, &pal, "só funciona com o Deck aberto");
+                    });
+                });
+            ui.add_space(6.0);
+        }
     }
 
-    /// Big clock on black. Drifts a little every minute so an OLED does not burn in.
+    /// Scheduled shutdown: warns one minute before, then asks Windows to turn off.
+    fn tick_shutdown(&mut self, ctx: &egui::Context) {
+        let Some((at, warned)) = self.shutdown else { return };
+        match shutdown_step(at, warned, Instant::now()) {
+            Step::Wait => {}
+            Step::Warn => {
+                self.shutdown = Some((at, true));
+                ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+                toast("O PC vai desligar em 1 minuto. Abra o Deck para cancelar.".into());
+            }
+            Step::Missed => {
+                self.shutdown = None;
+                self.say("Desligamento cancelado: o PC estava suspenso na hora marcada", true);
+            }
+            Step::Go => {
+                self.shutdown = None;
+                if let Err(e) = crate::win::shut_down() {
+                    self.say(e, true);
+                }
+            }
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// Big clock on an empty window. Drifts a little every minute so an OLED does not burn in.
     fn clock_screen(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        egui::CentralPanel::default().frame(Frame::new().fill(Color32::BLACK).inner_margin(Margin::same(14))).show(
-            ui,
-            |ui| {
-                self.alerts(ui);
-                let rect = ui.available_rect_before_wrap();
-                let click = ui.interact(rect, ui.scope_id().with("clock_close"), Sense::click());
-                let now = chrono::Local::now();
-                let t = (now.timestamp() / 60) as f32;
-                let drift = vec2((t * 0.7).sin() * rect.width() * 0.05, (t * 1.1).cos() * rect.height() * 0.08);
-                let c = rect.center() + drift;
-                let size = (rect.width() * 0.2).min(rect.height() * 0.45);
-                let paint = |dy: f32, text: String, size: f32, family, col| {
-                    ui.painter().text(
-                        c + vec2(0.0, dy),
-                        Align2::CENTER_CENTER,
-                        text,
-                        egui::FontId::new(size, family),
-                        col,
-                    );
-                };
-                paint(-size * 0.2, now.format("%H:%M").to_string(), size, theme::light(), pal.text);
-                paint(size * 0.5, theme::fmt_date(&now), size * 0.13, egui::FontFamily::Proportional, pal.muted);
-                if let Some((name, left)) = self.focus.next_timer(Instant::now(), &self.settings) {
-                    let text = format!("{name} {}", theme::fmt_clock(left.as_secs() + 1));
-                    paint(size * 0.72, text, size * 0.13, theme::semibold(), pal.text);
-                }
-                if click.clicked() {
-                    self.clock = None;
-                }
-            },
-        );
+        egui::CentralPanel::default().frame(Frame::new().fill(pal.bg).inner_margin(Margin::same(14))).show(ui, |ui| {
+            self.alerts(ui);
+            let rect = ui.available_rect_before_wrap();
+            let click = ui.interact(rect, ui.scope_id().with("clock_close"), Sense::click());
+            let now = chrono::Local::now();
+            let t = (now.timestamp() / 60) as f32;
+            let drift = vec2((t * 0.7).sin() * rect.width() * 0.05, (t * 1.1).cos() * rect.height() * 0.08);
+            let c = rect.center() + drift;
+            let size = (rect.width() * 0.2).min(rect.height() * 0.45);
+            let paint = |dy: f32, text: String, size: f32, family, col| {
+                ui.painter().text(c + vec2(0.0, dy), Align2::CENTER_CENTER, text, egui::FontId::new(size, family), col);
+            };
+            paint(-size * 0.2, now.format("%H:%M").to_string(), size, theme::light(), pal.text);
+            paint(size * 0.5, theme::fmt_date(&now), size * 0.13, egui::FontFamily::Proportional, pal.muted);
+            if let Some((name, left)) = self.focus.next_timer(Instant::now(), &self.settings) {
+                let text = format!("{name} {}", theme::fmt_clock(left.as_secs() + 1));
+                paint(size * 0.72, text, size * 0.13, theme::semibold(), pal.text);
+            }
+            if click.clicked() {
+                self.clock = None;
+            }
+        });
+    }
+
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        self.pal = Palette::new(&self.settings);
+        theme::apply(ctx, &self.settings);
     }
 
     fn run_command(&mut self, ctx: &egui::Context, a: crate::command::Action) -> Option<Tab> {
@@ -358,6 +438,29 @@ impl DeckApp {
             Action::Copy(t) => {
                 self.say(format!("Copiado: {t}"), false);
                 ctx.copy_text(t);
+            }
+            Action::Password(n) => match crate::win::password(n).map(|p| crate::win::copy_secret(&p)) {
+                Some(Ok(())) => self.say(format!("Senha de {n} caracteres copiada (fora dos históricos)"), false),
+                Some(Err(e)) => self.say(e, true),
+                None => self.say("O Windows não gerou números aleatórios", true),
+            },
+            Action::Theme(i) => {
+                self.settings.theme = i;
+                self.apply_theme(ctx);
+                self.mark_settings();
+            }
+            Action::Shutdown(d) => {
+                self.shutdown = Some((Instant::now() + d, d <= Duration::from_secs(60)));
+                self.say(format!("O PC vai desligar em {}", theme::fmt_clock(d.as_secs())), false);
+            }
+            Action::CancelShutdown => {
+                let msg = if self.shutdown.take().is_some() { "Desligamento cancelado" } else { "Nada agendado" };
+                self.say(msg, false);
+            }
+            Action::LockPc => {
+                if !crate::win::lock_pc() {
+                    self.say("O Windows não deixou bloquear o PC", true);
+                }
             }
         }
         None
@@ -394,6 +497,15 @@ impl DeckApp {
         });
         self.periph.set_notify(self.settings.notify_battery);
         self.periph.set_level(u8::from(!minimized && matches!(tab, Tab::Home | Tab::Peripherals)));
+        // timers and reminders must fire even on tabs that otherwise never repaint, and while minimized
+        if let Some(d) = self.focus.next_deadline(Instant::now()) {
+            ctx.request_repaint_after(d + Duration::from_millis(20));
+        }
+        if self.settings.break_every_min > 0 {
+            ctx.request_repaint_after(Duration::from_secs(30)); // also notices when the user leaves the PC
+        }
+        // next agenda reminder (capped at 30 min)
+        ctx.request_repaint_after(self.agenda.next_deadline(chrono::Local::now()));
         if minimized {
             return;
         }
@@ -408,16 +520,11 @@ impl DeckApp {
             // safety net in case a sample wake-up is missed
             ctx.request_repaint_after(Duration::from_millis(self.settings.refresh_ms * 2));
         }
-        // a running timer must fire (and show its alert) even on tabs that otherwise never repaint
-        if let Some(d) = self.focus.next_deadline(Instant::now()) {
-            ctx.request_repaint_after(d + Duration::from_millis(20));
-        }
         if self.agenda.is_dirty() {
             ctx.request_repaint_after(Duration::from_millis(750));
         }
-        // next agenda reminder (capped at 30 min); weather/agenda labels refresh once a minute while visible
-        ctx.request_repaint_after(self.agenda.next_deadline(chrono::Local::now()));
-        if matches!(tab, Tab::Weather | Tab::Agenda) {
+        // weather/agenda labels refresh once a minute while visible
+        if matches!(tab, Tab::Weather | Tab::Agenda | Tab::News) {
             ctx.request_repaint_after(Duration::from_secs(60));
         }
         if self.notes.is_dirty() {
@@ -437,19 +544,17 @@ impl eframe::App for DeckApp {
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
         self.snap = self.sampler.latest();
 
-        if self.focus.tick(Instant::now(), &self.settings) {
+        let rest = self.focus.break_due(Instant::now(), self.settings.break_every_min, crate::win::idle());
+        if self.focus.tick(Instant::now(), &self.settings) || rest {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
             if self.settings.notify_windows
                 && let Some(msg) = self.focus.alert.clone()
             {
-                // own thread: the toast call can block; failure only goes to crash.log
-                std::thread::spawn(move || {
-                    if let Err(e) = notify_rust::Notification::new().summary("Fluxo Deck").body(&msg).show() {
-                        store::log_line(&format!("toast failed: {e}"));
-                    }
-                });
+                toast(msg);
             }
         }
+
+        self.tick_shutdown(ctx);
 
         // worker trains/repaints at 30 Hz on Neural, 10 Hz (mini viewer) on Home, sleeps elsewhere
         let nn_ms = match (self.visible_tab(), minimized) {
@@ -554,7 +659,7 @@ impl eframe::App for DeckApp {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         for t in Tab::ALL {
                             let sel = self.tab == t;
-                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                             let bg = if sel {
                                 pal.accent.gamma_multiply(0.22)
                             } else if resp.hovered() {
@@ -641,6 +746,8 @@ impl eframe::App for DeckApp {
                         hw: &hw,
                         weather: &self.weather,
                         market: &self.market,
+                        news: &mut self.news,
+                        usage: &self.usage,
                         agenda: &mut self.agenda,
                         tools: &self.tools,
                         periph: &periph,
@@ -674,6 +781,8 @@ impl eframe::App for DeckApp {
                 Tab::Weather => self.weather.show(ui, &cx),
                 Tab::Agenda => self.agenda.show(ui, &cx),
                 Tab::Market => self.market.show(ui, &cx),
+                Tab::News => self.news.show(ui, &cx),
+                Tab::Usage => self.usage.show(ui, &cx),
                 Tab::Disk => self.disk.show(ui, &cx),
                 Tab::Tools => self.tools.show(ui, &cx),
                 Tab::Settings => {
@@ -691,7 +800,7 @@ impl eframe::App for DeckApp {
         });
 
         if self.command.open
-            && let Some(a) = self.command.show(&ctx, &pal, &self.tools.launcher_names())
+            && let Some(a) = self.command.show(&ctx, &pal, &self.tools.launcher_names(), &|q| self.market.convert(q))
             && let Some(t) = self.run_command(&ctx, a)
         {
             goto = Some(t);
@@ -708,8 +817,7 @@ impl eframe::App for DeckApp {
             self.mark_settings();
         }
         if ch.theme {
-            self.pal = Palette::new(&self.settings);
-            theme::apply(&ctx, &self.settings);
+            self.apply_theme(&ctx);
         }
         if ch.scale {
             ctx.set_zoom_factor(self.settings.ui_scale);
@@ -751,8 +859,27 @@ impl eframe::App for DeckApp {
         let _ = self.notes.flush(true);
         self.weather.stop();
         self.market.stop();
+        self.usage.stop();
         self.agenda.stop();
         self.settings.nn = self.neural.cfg.clone();
         let _ = store::save_atomic(&self.settings_path, &self.settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_steps() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let at = t0 + s(600);
+        assert_eq!(shutdown_step(at, false, t0), Step::Wait);
+        assert_eq!(shutdown_step(at, false, t0 + s(540)), Step::Warn);
+        assert_eq!(shutdown_step(at, true, t0 + s(541)), Step::Wait);
+        assert_eq!(shutdown_step(at, true, t0 + s(600)), Step::Go);
+        assert_eq!(shutdown_step(at, false, t0 + s(601)), Step::Warn);
+        assert_eq!(shutdown_step(at, true, t0 + s(661)), Step::Missed);
     }
 }

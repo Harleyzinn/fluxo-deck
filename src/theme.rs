@@ -1,4 +1,4 @@
-//! Dark theme, palette and small shared widgets (cards, bars, sparklines, formatters).
+//! Themes, palette and small shared widgets (cards, bars, sparklines, formatters).
 
 use crate::store::Settings;
 use eframe::egui::{
@@ -7,14 +7,36 @@ use eframe::egui::{
 };
 use std::collections::VecDeque;
 
-/// Negative / positive weights and series: grey vs white (the whole UI is black and white).
-pub const NEG: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
-pub const POS: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+pub struct Theme {
+    pub name: &'static str,
+    /// bg, panel, card, border, text, muted, accent, ok, warn, danger
+    c: [u32; 10],
+}
 
-pub const ACCENTS: [(&str, Color32); 3] = [
-    ("Branco", Color32::from_rgb(0xFF, 0xFF, 0xFF)),
-    ("Cinza claro", Color32::from_rgb(0xC4, 0xC4, 0xC4)),
-    ("Cinza", Color32::from_rgb(0x8A, 0x8A, 0x8A)),
+/// Settings store the position in this list: only append.
+#[rustfmt::skip]
+pub const THEMES: [Theme; 8] = [
+    Theme { name: "Preto e branco", c: [0x000000, 0x060606, 0x0E0E0E, 0x2A2A2A, 0xEDEDED, 0x8C8C8C, 0xFFFFFF, 0xBDBDBD, 0xFFFFFF, 0xFFFFFF] },
+    Theme { name: "Grafite", c: [0x16181C, 0x1B1E23, 0x23272E, 0x363C46, 0xE6E9EE, 0x949CA8, 0x7FB2FF, 0x8FD3A8, 0xF2C46D, 0xFF8A80] },
+    Theme { name: "Meia-noite", c: [0x0A0F1E, 0x0D1426, 0x131C33, 0x26345A, 0xE3EAFB, 0x8E9CC0, 0x6EA8FF, 0x7AD0C0, 0xF5C56B, 0xFF8595] },
+    Theme { name: "Floresta", c: [0x0B120E, 0x0E1712, 0x14211A, 0x274034, 0xE2F0E7, 0x8DA898, 0x6FD08C, 0x9AD8B0, 0xEBCB6B, 0xFF8F7F] },
+    Theme { name: "Vinho", c: [0x140A0E, 0x1A0D12, 0x25131A, 0x472532, 0xF6E6EA, 0xB5929C, 0xFF7A99, 0xE0A5B5, 0xF4C06A, 0xFF6B6B] },
+    Theme { name: "Roxo", c: [0x100B1A, 0x150F22, 0x1E1630, 0x3A2C5A, 0xECE6FA, 0xA196BD, 0xB794FF, 0x9CC7F0, 0xF3C26E, 0xFF86A0] },
+    Theme { name: "Terminal âmbar", c: [0x0C0900, 0x110D02, 0x1A1405, 0x3D2F0C, 0xFFD98A, 0xB08F4A, 0xFFB300, 0xD9B45A, 0xFFE08A, 0xFF8A5C] },
+    Theme { name: "Claro", c: [0xE9ECF1, 0xF1F3F7, 0xFFFFFF, 0xCBD0D9, 0x1B1E24, 0x5C6470, 0x1F5FD0, 0x2F7D4F, 0x8A5200, 0xB3261E] },
+];
+
+/// Accent choices; `None` = the theme's own. Settings store the position: only append.
+pub const ACCENTS: [(&str, Option<Color32>); 9] = [
+    ("Do tema", None),
+    ("Cinza claro", Some(rgb(0xC4C4C4))),
+    ("Cinza", Some(rgb(0x8A8A8A))),
+    ("Azul", Some(rgb(0x5B9DFF))),
+    ("Verde", Some(rgb(0x4FCB7B))),
+    ("Amarelo", Some(rgb(0xF5C542))),
+    ("Laranja", Some(rgb(0xFF9447))),
+    ("Rosa", Some(rgb(0xFF7AB8))),
+    ("Lilás", Some(rgb(0xB28CFF))),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -29,26 +51,30 @@ pub struct Palette {
     pub ok: Color32,
     pub warn: Color32,
     pub danger: Color32,
+    pub light: bool,
+    /// the black and white theme: pictures are shown in grey too
+    pub mono: bool,
 }
 
 impl Palette {
     pub fn new(s: &Settings) -> Self {
-        let accent = ACCENTS.get(s.accent).map_or(ACCENTS[0].1, |a| a.1);
-        Self {
-            bg: rgb(0x000000),
-            panel: rgb(0x060606),
-            card: rgb(0x0E0E0E),
-            border: rgb(0x2A2A2A),
-            text: rgb(0xEDEDED),
-            muted: rgb(0x8C8C8C),
-            accent,
-            ok: rgb(0xBDBDBD),
-            warn: rgb(0xFFFFFF),
-            danger: rgb(0xFFFFFF),
+        let [bg, panel, card, border, text, muted, accent, ok, warn, danger] =
+            THEMES.get(s.theme).unwrap_or(&THEMES[0]).c.map(rgb);
+        let mut accent = ACCENTS.get(s.accent).and_then(|a| a.1).unwrap_or(accent);
+        // a pale accent on the light theme would vanish: pull it towards the text colour until it shows
+        while contrast(accent, card) < 3.0 && accent != text {
+            accent = mix(accent, text, 0.1);
         }
+        let light = luminance(card) > 0.5;
+        Self { bg, panel, card, border, text, muted, accent, ok, warn, danger, light, mono: s.theme == 0 }
     }
 
-    /// grey -> light grey -> white at 60 / 85 %.
+    /// `card` moved towards the text colour: `by` 0..=255.
+    pub fn shade(&self, by: u8) -> Color32 {
+        mix(self.card, self.text, f32::from(by) / 255.0)
+    }
+
+    /// normal -> warning -> danger colour at 60 / 85 %.
     pub fn gauge(&self, pct: f32) -> Color32 {
         if pct >= 85.0 {
             self.danger
@@ -60,13 +86,42 @@ impl Palette {
     }
 }
 
+/// Black or white, whichever reads better on `c`.
+pub fn ink(c: Color32) -> Color32 {
+    if luminance(c) > 0.18 { Color32::BLACK } else { Color32::WHITE }
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    // always moves at least one step, so a loop towards `b` ends
+    let f = |a: u8, b: u8| {
+        let d = (f32::from(b) - f32::from(a)) * t;
+        (f32::from(a) + if d < 0.0 { d.floor() } else { d.ceil() }) as u8
+    };
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// WCAG relative luminance, 0..1.
+fn luminance(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+/// WCAG contrast ratio, 1..21.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
 pub fn apply(ctx: &egui::Context, s: &Settings) {
     let p = Palette::new(s);
-    let mut v = egui::Visuals::dark();
+    let mut v = if p.light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = p.bg;
     v.window_fill = p.panel;
     v.extreme_bg_color = p.bg;
@@ -83,12 +138,12 @@ pub fn apply(ctx: &egui::Context, s: &Settings) {
     w.noninteractive.bg_fill = p.card;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     w.noninteractive.corner_radius = r;
-    w.inactive.bg_fill = lighten(p.card, 34); // also the slider rail: must be visible on a card
-    w.inactive.weak_bg_fill = lighten(p.card, 10);
+    w.inactive.bg_fill = p.shade(39); // also the slider rail: must be visible on a card
+    w.inactive.weak_bg_fill = p.shade(11);
     w.inactive.bg_stroke = Stroke::new(1.0, p.border);
     w.inactive.corner_radius = r;
-    w.hovered.bg_fill = lighten(p.card, 22);
-    w.hovered.weak_bg_fill = lighten(p.card, 22);
+    w.hovered.bg_fill = p.shade(25);
+    w.hovered.weak_bg_fill = p.shade(25);
     w.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.7));
     w.hovered.corner_radius = r;
     w.active.bg_fill = p.accent.gamma_multiply(0.45);
@@ -159,10 +214,6 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "cascadia".into());
     }
     ctx.set_fonts(fonts);
-}
-
-fn lighten(c: Color32, by: u8) -> Color32 {
-    Color32::from_rgb(c.r().saturating_add(by), c.g().saturating_add(by), c.b().saturating_add(by))
 }
 
 /// Rounded card. Returns whatever the closure returns.
@@ -302,6 +353,8 @@ pub enum Icon {
     Chip,
     Mouse,
     Trend,
+    News,
+    Hourglass,
 }
 
 /// Draw `icon` centred on `c`, fitting a square of half-size `r`.
@@ -397,6 +450,19 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
             p.add(Shape::line(vec![pt(-0.95, 0.6), pt(-0.3, -0.1), pt(0.15, 0.3), pt(0.95, -0.6)], s));
             p.add(Shape::line(vec![pt(0.4, -0.6), pt(0.95, -0.6), pt(0.95, -0.05)], s));
         }
+        Icon::News => {
+            p.rect_stroke(rect(-0.95, -0.8, 0.95, 0.8), 1, s, egui::StrokeKind::Inside);
+            p.rect_filled(rect(-0.6, -0.4, -0.05, 0.15), 0, col);
+            line(pt(0.2, -0.35), pt(0.6, -0.35));
+            line(pt(0.2, 0.05), pt(0.6, 0.05));
+            line(pt(-0.6, 0.45), pt(0.6, 0.45));
+        }
+        Icon::Hourglass => {
+            for y in [-0.9, 0.9] {
+                line(pt(-0.7, y), pt(0.7, y));
+                p.add(Shape::line(vec![pt(-0.5, y), pt(0.0, 0.0), pt(0.5, y)], s));
+            }
+        }
         Icon::Mouse => {
             p.rect_stroke(rect(-0.5, -0.95, 0.5, 0.95), 5, s, egui::StrokeKind::Inside);
             line(pt(0.0, -0.95), pt(0.0, -0.2));
@@ -429,4 +495,44 @@ pub fn icon_button(ui: &mut Ui, p: &Palette, icon: Icon, enabled: bool) -> egui:
     };
     draw_icon(ui.painter(), rect.center(), 6.0, icon, col);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every theme with every accent must stay readable.
+    #[test]
+    fn themes_are_readable() {
+        for (theme, t) in THEMES.iter().enumerate() {
+            for (accent, a) in ACCENTS.iter().enumerate() {
+                let p = Palette::new(&Settings { theme, accent, ..Settings::default() });
+                for bg in [p.bg, p.panel, p.card] {
+                    for (what, c, min) in [
+                        ("text", p.text, 7.0),
+                        ("muted", p.muted, 4.5),
+                        ("ok", p.ok, 4.0),
+                        ("warn", p.warn, 4.5),
+                        ("danger", p.danger, 4.5),
+                        ("accent", p.accent, 2.4),
+                    ] {
+                        let r = contrast(c, bg);
+                        assert!(r >= min, "{} + {}: {what} on {bg:?} is {r:.1}", t.name, a.0);
+                    }
+                }
+                assert!(contrast(ink(p.accent), p.accent) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn default_theme_is_black_and_white() {
+        let p = Palette::new(&Settings::default());
+        for c in [p.bg, p.panel, p.card, p.border, p.text, p.muted, p.accent, p.ok, p.warn, p.danger] {
+            assert!(c.r() == c.g() && c.g() == c.b());
+        }
+        assert!(p.mono && !p.light);
+        let bad = Palette::new(&Settings { theme: 999, accent: 999, ..Settings::default() });
+        assert_eq!(bad.bg, p.bg);
+    }
 }

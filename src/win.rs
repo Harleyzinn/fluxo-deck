@@ -1,4 +1,4 @@
-//! Small Windows integrations: single instance, start with Windows, idle time.
+//! Small Windows integrations: single instance, start with Windows, idle time, passwords, screen lock.
 
 #[cfg(windows)]
 mod imp {
@@ -115,8 +115,166 @@ mod imp {
         }
     }
 
+    /// Process that owns the window in front, and whether that window covers its whole monitor.
+    pub fn foreground() -> Option<(u32, bool)> {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowExW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+        };
+        let class = wide("Windows.UI.Core.CoreWindow");
+        let mut pid = 0;
+        // SAFETY: the window handle is checked, every struct outlives its call and cbSize is set.
+        unsafe {
+            let w = GetForegroundWindow();
+            if w.is_null() {
+                return None;
+            }
+            // Store apps live in a child of a shared host window
+            let app = FindWindowExW(w, std::ptr::null_mut(), class.as_ptr(), std::ptr::null());
+            GetWindowThreadProcessId(if app.is_null() { w } else { app }, &mut pid);
+            let mut r: RECT = std::mem::zeroed();
+            let mut m: MONITORINFO = std::mem::zeroed();
+            m.cbSize = size_of::<MONITORINFO>() as u32;
+            let full = GetWindowRect(w, &mut r) != 0
+                && GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut m) != 0
+                && (r.left, r.top, r.right, r.bottom)
+                    == (m.rcMonitor.left, m.rcMonitor.top, m.rcMonitor.right, m.rcMonitor.bottom);
+            (pid != 0).then_some((pid, full))
+        }
+    }
+
+    /// Normal shutdown: programs with unsaved work can still hold it (a delay above 0 would force them closed).
+    pub fn shut_down() -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let status = std::process::Command::new(std::path::Path::new(&root).join(r"System32\shutdown.exe"))
+            .args(["/s", "/t", "0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Não consegui desligar o PC: {e}"))?;
+        if status.success() { Ok(()) } else { Err("O Windows não deixou desligar o PC".into()) }
+    }
+
+    pub fn lock_pc() -> bool {
+        // SAFETY: no preconditions.
+        unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() != 0 }
+    }
+
+    /// Random password with lower case, upper case, digits and symbols. No look-alikes (l, I, O, 0, 1).
+    pub fn password(len: usize) -> Option<String> {
+        use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+        const SETS: [&[u8]; 4] =
+            [b"abcdefghijkmnopqrstuvwxyz", b"ABCDEFGHJKLMNPQRSTUVWXYZ", b"23456789", b"!@#$%&*-_=+?"];
+        let all = SETS.concat();
+        // bytes past the last full multiple are thrown away, otherwise some characters would be likelier
+        let limit = 256 - 256 % all.len();
+        if len < SETS.len() {
+            return None;
+        }
+        loop {
+            let mut out = Vec::with_capacity(len);
+            while out.len() < len {
+                let mut b = [0u8; 64];
+                // SAFETY: the buffer and its length match; a null provider is allowed with this flag.
+                let rc = unsafe {
+                    BCryptGenRandom(
+                        std::ptr::null_mut(),
+                        b.as_mut_ptr(),
+                        b.len() as u32,
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                    )
+                };
+                if rc != 0 {
+                    return None;
+                }
+                let good = b.iter().map(|v| usize::from(*v)).filter(|v| *v < limit).map(|v| all[v % all.len()]);
+                out.extend(good.take(len - out.len()));
+            }
+            if SETS.iter().all(|s| out.iter().any(|c| s.contains(c))) {
+                return String::from_utf8(out).ok();
+            }
+        }
+    }
+
+    /// Copy text marked as secret: Windows' clipboard history and cloud sync, password-aware tools
+    /// and the Deck's own history all skip it.
+    pub fn copy_secret(text: &str) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::GlobalFree;
+        use windows_sys::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+        };
+        use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+        const CF_UNICODETEXT: u32 = 13;
+
+        /// SAFETY: the clipboard must be open. It owns the memory once SetClipboardData succeeds.
+        unsafe fn put(format: u32, data: &[u8]) -> bool {
+            unsafe {
+                let h = GlobalAlloc(GMEM_MOVEABLE, data.len());
+                if h.is_null() {
+                    return false;
+                }
+                let p = GlobalLock(h).cast::<u8>();
+                if !p.is_null() {
+                    p.copy_from_nonoverlapping(data.as_ptr(), data.len());
+                    GlobalUnlock(h);
+                    if !SetClipboardData(format, h).is_null() {
+                        return true;
+                    }
+                }
+                GlobalFree(h);
+                false
+            }
+        }
+
+        let bytes: Vec<u8> = wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
+        // SAFETY: opened and closed here; every string is NUL-terminated.
+        unsafe {
+            if !(0..5).any(|i| {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                OpenClipboard(std::ptr::null_mut()) != 0
+            }) {
+                return Err("a área de transferência está ocupada".into());
+            }
+            EmptyClipboard();
+            // the marks go first: if one fails, the secret is not copied at all
+            let ok = [
+                "ExcludeClipboardContentFromMonitorProcessing",
+                "CanIncludeInClipboardHistory",
+                "CanUploadToCloudClipboard",
+            ]
+            .iter()
+            .all(|f| put(RegisterClipboardFormatW(wide(f).as_ptr()), &0u32.to_le_bytes()))
+                && put(CF_UNICODETEXT, &bytes);
+            CloseClipboard();
+            if ok { Ok(()) } else { Err("não consegui copiar a senha".into()) }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn passwords() {
+            let a = super::password(16).expect("rng");
+            assert_eq!(a.len(), 16);
+            assert!(a.bytes().any(|c| c.is_ascii_digit()) && a.bytes().any(|c| c.is_ascii_uppercase()));
+            assert!(a.bytes().any(|c| c.is_ascii_lowercase()) && a.bytes().any(|c| c.is_ascii_punctuation()));
+            assert_ne!(super::password(16), Some(a));
+            assert_eq!(super::password(64).map(|p| p.len()), Some(64));
+            assert_eq!(super::password(3), None);
+        }
+
+        /// Replaces what is on the clipboard, so it only runs when asked.
+        #[test]
+        #[ignore]
+        fn secret_reaches_the_clipboard() {
+            super::copy_secret("deck-teste-ação").expect("copy");
+        }
         #[test]
         fn autostart_value_round_trip() {
             let name = format!("Fluxo Deck test {}", std::process::id());
@@ -146,6 +304,21 @@ mod imp {
     }
     pub fn idle() -> Duration {
         Duration::ZERO
+    }
+    pub fn lock_pc() -> bool {
+        false
+    }
+    pub fn foreground() -> Option<(u32, bool)> {
+        None
+    }
+    pub fn shut_down() -> Result<(), String> {
+        Err("só no Windows".into())
+    }
+    pub fn password(_: usize) -> Option<String> {
+        None
+    }
+    pub fn copy_secret(_: &str) -> Result<(), String> {
+        Err("só no Windows".into())
     }
 }
 

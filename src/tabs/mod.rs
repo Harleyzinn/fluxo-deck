@@ -12,11 +12,13 @@ pub mod home;
 pub mod market;
 pub mod media;
 pub mod neural;
+pub mod news;
 pub mod notes;
 pub mod peripherals;
 pub mod settings;
 pub mod system;
 pub mod tools;
+pub mod usage;
 pub mod weather;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,11 +36,13 @@ pub enum Tab {
     Disk,
     Tools,
     Market,
+    News,
+    Usage,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 14] = [
+    pub const ALL: [Tab; 16] = [
         Tab::Home,
         Tab::System,
         Tab::Hardware,
@@ -52,6 +56,8 @@ impl Tab {
         Tab::Focus,
         Tab::Notes,
         Tab::Market,
+        Tab::News,
+        Tab::Usage,
         Tab::Settings,
     ];
 
@@ -70,6 +76,8 @@ impl Tab {
             Tab::Disk => "Disco",
             Tab::Tools => "Ferramentas",
             Tab::Market => "Cotações",
+            Tab::News => "Notícias",
+            Tab::Usage => "Uso do PC",
             Tab::Settings => "Config",
         }
     }
@@ -89,6 +97,8 @@ impl Tab {
             Tab::Disk => Icon::Disk,
             Tab::Tools => Icon::Tools,
             Tab::Market => Icon::Trend,
+            Tab::News => Icon::News,
+            Tab::Usage => Icon::Hourglass,
             Tab::Settings => Icon::Gear,
         }
     }

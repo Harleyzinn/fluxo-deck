@@ -3,6 +3,7 @@
 mod agenda;
 mod app;
 mod command;
+mod convert;
 mod disk;
 mod hw;
 mod media;

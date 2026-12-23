@@ -6,8 +6,10 @@ use super::focus::FocusState;
 use super::market::MarketState;
 use super::media::MediaState;
 use super::neural::NeuralState;
+use super::news::NewsState;
 use super::notes::NotesState;
 use super::tools::ToolsState;
+use super::usage::UsageState;
 use super::weather::WeatherState;
 use super::{Tab, disk, hardware};
 use crate::hw::HwSnap;
@@ -17,7 +19,7 @@ use eframe::egui::{self, RichText, Sense, Ui, vec2};
 use std::time::Instant;
 
 /// (key saved in settings, label). Order = order on screen, left to right.
-pub const CARDS: [(&str, &str); 16] = [
+pub const CARDS: [(&str, &str); 19] = [
     ("clock", "Relógio"),
     ("cpu", "CPU"),
     ("ram", "RAM"),
@@ -27,6 +29,9 @@ pub const CARDS: [(&str, &str); 16] = [
     ("weather", "Clima"),
     ("market", "Cotações"),
     ("events", "Próximos eventos"),
+    ("news", "Notícias"),
+    ("usage", "Tempo de uso"),
+    ("countdown", "Contagem regressiva"),
     ("media", "Mídia"),
     ("gpu", "GPU"),
     ("disk", "Disco"),
@@ -46,6 +51,8 @@ pub struct HomeData<'a> {
     pub hw: &'a HwSnap,
     pub weather: &'a WeatherState,
     pub market: &'a MarketState,
+    pub news: &'a mut NewsState,
+    pub usage: &'a UsageState,
     pub agenda: &'a mut AgendaState,
     pub tools: &'a ToolsState,
     pub periph: &'a crate::periph::Snap,
@@ -153,6 +160,9 @@ fn card(ui: &mut Ui, cx: &Cx, key: &str, d: &mut HomeData<'_>) -> Option<Tab> {
         "weather" => d.weather.weather_card(ui, &p),
         "market" => d.market.home_card(ui, &p),
         "events" => d.agenda.next_events_card(ui, &p, cx.now),
+        "news" => d.news.home_card(ui, cx),
+        "usage" => d.usage.home_card(ui, cx),
+        "countdown" => d.agenda.countdown_card(ui, &p, cx.now.date_naive()),
         "habits" => d.agenda.habits_card(ui, &p, cx.now.date_naive()),
         "power" => {
             super::peripherals::peripherals_card(ui, cx, d.periph);

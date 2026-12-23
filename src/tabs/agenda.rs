@@ -1,11 +1,11 @@
 //! Agenda tab: month grid, day list, event form, .ics import/feed, reminders, plus habit tracker.
 
 use super::Cx;
-use crate::agenda::{self, AgendaData, Event, FeedCmd, FeedResult, Freq, Habit, MONTHS, Rule, WD_SHORT};
+use crate::agenda::{self, AgendaData, Countdown, Event, FeedCmd, FeedResult, Freq, Habit, MONTHS, Rule, WD_SHORT};
 use crate::store;
 use crate::theme::{self, Palette};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, vec2};
+use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, Ui, vec2};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -61,6 +61,8 @@ pub struct AgendaState {
     url_draft: String,
     msg: Option<String>,
     new_habit: String,
+    new_count: (String, String),
+    count_err: bool,
 }
 
 fn repeat_idx(r: &Option<Rule>) -> usize {
@@ -104,6 +106,8 @@ impl AgendaState {
             url_draft: url.clone(),
             msg: None,
             new_habit: String::new(),
+            new_count: Default::default(),
+            count_err: false,
         };
         if !url.is_empty() {
             let _ = s.ftx.send(FeedCmd::Url(url));
@@ -276,6 +280,8 @@ impl AgendaState {
                 self.day_card(&mut c[1], &p, today);
             });
             ui.add_space(6.0);
+            self.countdowns_full(ui, &p, today);
+            ui.add_space(6.0);
             self.habits_card_full(ui, &p, today);
             ui.add_space(6.0);
             self.import_card(ui, &p);
@@ -325,7 +331,7 @@ impl AgendaState {
                         }
                         let in_month = d.month() == self.ym.1;
                         let col = if is_today {
-                            Color32::BLACK
+                            p.bg
                         } else if in_month {
                             p.text
                         } else {
@@ -342,7 +348,7 @@ impl AgendaState {
                             ui.painter().circle_filled(
                                 cell.center_bottom() - vec2(0.0, 7.0),
                                 2.5,
-                                if is_today { Color32::BLACK } else { p.muted },
+                                if is_today { p.bg } else { p.muted },
                             );
                         }
                         if resp.clicked() {
@@ -584,6 +590,67 @@ impl AgendaState {
         });
     }
 
+    fn countdowns_full(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
+        theme::titled_card(ui, p, "Contagem regressiva", |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (name, date) = &mut self.new_count;
+                ui.add(egui::TextEdit::singleline(name).hint_text("Viagem, prova, aniversário…").desired_width(260.0));
+                let r = ui.add(egui::TextEdit::singleline(date).hint_text("dd/mm/aaaa").desired_width(120.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let ok = !name.trim().is_empty() && !date.trim().is_empty();
+                if ui.add_enabled(ok, egui::Button::new("Adicionar")).clicked() || (enter && ok) {
+                    let parsed = agenda::parse_user_date(date, today);
+                    self.count_err = parsed.is_none();
+                    if let Some(date) = parsed {
+                        self.data.countdowns.push(Countdown { name: name.trim().to_string(), date });
+                        self.data.countdowns.sort_by_key(|c| c.date);
+                        self.new_count = Default::default();
+                        self.touch();
+                    }
+                }
+                if self.count_err {
+                    ui.label(RichText::new("Data inválida (use dd/mm/aaaa).").small().color(p.danger));
+                }
+            });
+            if self.data.countdowns.is_empty() {
+                theme::caption(ui, p, "Nenhuma data ainda. As próximas aparecem na Home.");
+            }
+            let mut del = None;
+            for (i, c) in self.data.countdowns.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&c.name).strong());
+                    theme::caption(ui, p, format!("{} · {}", c.date.format("%d/%m/%Y"), c.label(today)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, p, theme::Icon::Trash, true).clicked() {
+                            del = Some(i);
+                        }
+                    });
+                });
+            }
+            if let Some(i) = del {
+                self.data.countdowns.remove(i);
+                self.touch();
+            }
+        });
+    }
+
+    pub fn countdown_card(&self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
+        theme::titled_card(ui, p, "Contagem regressiva", |ui| {
+            let mut next = self.data.countdowns.iter().filter(|c| c.date >= today);
+            match next.next() {
+                Some(c) => {
+                    ui.label(theme::big(c.label(today), 30.0, p.text));
+                    ui.add(egui::Label::new(RichText::new(&c.name).color(p.muted)).truncate());
+                }
+                None => theme::caption(ui, p, "adicione uma data na aba Agenda"),
+            }
+            for c in next.take(3) {
+                theme::caption(ui, p, format!("{}: {}", c.name, c.label(today)));
+            }
+        });
+    }
+
     fn habits_card_full(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
         theme::titled_card(ui, p, "Hábitos", |ui| {
             ui.horizontal(|ui| {
@@ -701,7 +768,7 @@ fn heatmap(ui: &mut Ui, p: &Palette, done: &std::collections::BTreeSet<NaiveDate
                 continue;
             }
             let min = rect.min + vec2(w as f32 * (CELL + GAP), d as f32 * (CELL + GAP));
-            let col = if done.contains(&date) { p.text } else { Color32::from_gray(0x22) };
+            let col = if done.contains(&date) { p.text } else { p.shade(23) };
             ui.painter().rect_filled(Rect::from_min_size(min, vec2(CELL, CELL)), 2, col);
             if date == today {
                 ui.painter().rect_stroke(

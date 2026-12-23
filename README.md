@@ -1,22 +1,25 @@
 # Fluxo Deck
 
 Painel pessoal para Windows, feito em Rust (egui), pensado para ficar aberto no segundo monitor.
-Visual 100% preto e branco, um único `.exe`, sem instalador.
+Preto e branco por padrão, com mais 7 temas; um único `.exe`, sem instalador.
 
 ## Recursos
 
 - **Home**: cartões com relógio, sistema, clima, cotações, tarefas, mídia e mais; escolha quais aparecem em Config.
-- **Busca rápida (Ctrl+K)**: abre abas e atalhos, faz contas (`12*3`), inicia timers (`timer 10`) e cria tarefas (`tarefa comprar pão`).
+- **Busca rápida (Ctrl+K)**: abre abas e atalhos, faz contas (`12*3`), converte unidades (`10 km em milhas`) e moedas (`50 usd em brl`), inicia timers (`timer 10`), cria tarefas (`tarefa comprar pão`), gera senhas (`senha 20`), troca de tema (`tema roxo`) bloqueia o PC e agenda o desligamento (`desligar 30`).
+- **Temas**: preto e branco, grafite, meia-noite, floresta, vinho, roxo, terminal âmbar e claro, com 9 opções de cor de destaque.
 - **Modo relógio (F10)**: relógio na janela toda; pode abrir sozinho quando o PC fica parado.
 - **Sistema**: CPU, memória, disco, rede, processos e temperaturas em tempo real.
 - **Neural**: rede neural treinando ao vivo (mapa de decisão, pesos, curvas de perda).
 - **Hardware** e **Periféricos**: GPU, bateria do notebook e de mouse/headset sem fio (quando o aparelho informa).
-- **Mídia**: controla o que está tocando no Windows.
+- **Mídia**: controla o que está tocando no Windows, com volume geral e por aplicativo.
 - **Clima** (Open-Meteo) e **Cotações** (AwesomeAPI): moedas e cripto em reais, gráfico de 30 dias e conversor.
-- **Agenda**: calendário, lembretes, importação de `.ics` e hábitos.
+- **Agenda**: calendário, lembretes, importação de `.ics`, hábitos e contagem regressiva para datas.
+- **Notícias**: manchetes de sites por RSS; ligue, desligue ou adicione fontes.
+- **Uso do PC**: quanto tempo cada programa ficou em primeiro plano (hoje, 7 e 30 dias). Fica só no seu PC e pode ser pausado ou apagado.
 - **Disco**: mapa do que ocupa espaço, com WizTree se estiver instalado.
-- **Ferramentas**: atalhos, histórico da área de transferência e latência.
-- **Foco**: cronômetro, temporizador e Pomodoro com notificação do Windows e histórico de 14 dias.
+- **Ferramentas**: atalhos, histórico da área de transferência, latência e teste de velocidade (servidores da Cloudflare, só quando você clica).
+- **Foco**: cronômetro, temporizador e Pomodoro com notificação do Windows e histórico de 14 dias; lembrete opcional de pausa.
 - **Notas**: tarefas e bloco de notas salvos automaticamente.
 - **Config**: iniciar com o Windows, escala da UI, janela (tela cheia em um monitor, sempre no topo), intervalo do monitor e atualizações.
 

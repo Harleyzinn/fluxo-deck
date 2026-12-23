@@ -1,17 +1,24 @@
-//! "Mídia" tab: now playing (SMTC), transport, seek bar, greyscale artwork, master volume.
+//! "Mídia" tab: now playing (SMTC), transport, seek bar, artwork (grey on the black and white theme), master volume and per-app mixer.
 
 use super::Cx;
 use crate::media::{MediaSnap, MediaWorker, Track, seek_target};
 use crate::theme::{self, Palette};
+use std::time::{Duration, Instant};
+
 use eframe::egui::{
     self, Color32, ColorImage, Rect, RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui, vec2,
 };
 
+/// Room to the right of a volume slider for the percentage and the mute button.
+const VOLUME_TAIL: f32 = 130.0;
+
 pub struct MediaState {
     worker: MediaWorker,
-    tex: Option<(u64, TextureHandle)>,
+    tex: Option<((u64, bool), TextureHandle)>,
     vol: f32,
     vol_drag: bool,
+    /// mixer slider being moved: (app, value, last change); shown until the worker catches up
+    app_drag: Option<(String, f32, Instant)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,18 +31,24 @@ enum Glyph {
 
 impl MediaState {
     pub fn new(ctx: &egui::Context) -> Self {
-        Self { worker: MediaWorker::start(ctx.clone()), tex: None, vol: 0.0, vol_drag: false }
+        Self { worker: MediaWorker::start(ctx.clone()), tex: None, vol: 0.0, vol_drag: false, app_drag: None }
     }
 
     pub fn set_level(&self, v: u8) {
         self.worker.set_level(v);
     }
 
-    fn texture(&mut self, ui: &Ui, snap: &MediaSnap) -> Option<egui::TextureId> {
+    fn texture(&mut self, ui: &Ui, snap: &MediaSnap, mono: bool) -> Option<egui::TextureId> {
         let t = snap.thumb.as_ref()?;
-        if self.tex.as_ref().is_none_or(|(id, _)| *id != t.id) {
-            let img = ColorImage::from_gray(t.size, &t.gray);
-            self.tex = Some((t.id, ui.ctx().load_texture("media_thumb", img, TextureOptions::LINEAR)));
+        if self.tex.as_ref().is_none_or(|(id, _)| *id != (t.id, mono)) {
+            let img = if mono {
+                let grey =
+                    |c: &[u8]| ((u32::from(c[0]) * 299 + u32::from(c[1]) * 587 + u32::from(c[2]) * 114) / 1000) as u8;
+                ColorImage::from_gray(t.size, &t.rgba.as_chunks::<4>().0.iter().map(|c| grey(c)).collect::<Vec<_>>())
+            } else {
+                ColorImage::from_rgba_unmultiplied(t.size, &t.rgba)
+            };
+            self.tex = Some(((t.id, mono), ui.ctx().load_texture("media_thumb", img, TextureOptions::LINEAR)));
         }
         self.tex.as_ref().map(|(_, h)| h.id())
     }
@@ -47,7 +60,7 @@ impl MediaState {
             theme::card(ui, &p, |ui| ui.label(RichText::new("Carregando...").color(p.muted)));
             return;
         }
-        let tex = self.texture(ui, &snap);
+        let tex = self.texture(ui, &snap, p.mono);
         theme::titled_card(ui, &p, "Tocando agora", |ui| {
             if let Some(e) = &snap.error {
                 theme::caption(ui, &p, format!("Indisponível: {e}"));
@@ -83,15 +96,16 @@ impl MediaState {
         theme::titled_card(ui, &p, "Volume", |ui| match snap.volume {
             None => theme::caption(ui, &p, "Sem dispositivo de áudio."),
             Some((v, muted)) => {
+                ui.set_min_width(ui.available_width());
                 let mut x = if self.vol_drag { self.vol } else { v * 100.0 };
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 170.0).max(120.0);
+                    ui.spacing_mut().slider_width = (ui.available_width() - VOLUME_TAIL).max(100.0);
                     let r = ui.add(egui::Slider::new(&mut x, 0.0..=100.0).show_value(false));
                     self.vol_drag = r.is_pointer_button_down_on();
                     if r.changed() {
                         self.worker.set_volume(x / 100.0);
                     }
-                    ui.label(theme::big(format!("{x:.0}%"), 16.0, p.text));
+                    ui.add_sized([46.0, 22.0], egui::Label::new(theme::big(format!("{x:.0}%"), 16.0, p.text)));
                     if ui.selectable_label(muted, "Mudo").clicked() {
                         self.worker.set_mute(!muted);
                     }
@@ -99,8 +113,51 @@ impl MediaState {
                 self.vol = x;
             }
         });
+        ui.add_space(6.0);
+        self.mixer(ui, &p, &snap);
         // the worker repaints at ~1 Hz while this tab is visible; the bar advances by extrapolation
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
+    fn mixer(&mut self, ui: &mut Ui, p: &Palette, snap: &MediaSnap) {
+        if self.app_drag.as_ref().is_some_and(|d| d.2.elapsed() > Duration::from_millis(1200)) {
+            self.app_drag = None;
+        }
+        theme::titled_card(ui, p, "Volume por aplicativo", |ui| {
+            if snap.apps.is_empty() {
+                theme::caption(ui, p, "Nenhum aplicativo usando o som agora.");
+                return;
+            }
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                for a in &snap.apps {
+                    ui.horizontal(|ui| {
+                        let name = RichText::new(&a.name).color(if a.muted { p.muted } else { p.text });
+                        ui.allocate_ui_with_layout(
+                            vec2(150.0, 22.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(150.0);
+                                ui.add(egui::Label::new(name).truncate());
+                            },
+                        );
+                        let held = self.app_drag.as_ref().filter(|d| d.0 == a.name).map(|d| d.1);
+                        let mut x = held.unwrap_or(a.vol * 100.0);
+                        ui.spacing_mut().slider_width = (ui.available_width() - VOLUME_TAIL).max(100.0);
+                        let r = ui.add(egui::Slider::new(&mut x, 0.0..=100.0).show_value(false));
+                        if r.changed() || (r.is_pointer_button_down_on() && held.is_some()) {
+                            if r.changed() {
+                                self.worker.set_app_volume(&a.name, x / 100.0);
+                            }
+                            self.app_drag = Some((a.name.clone(), x, Instant::now()));
+                        }
+                        ui.add_sized([46.0, 22.0], egui::Label::new(theme::big(format!("{x:.0}%"), 16.0, p.text)));
+                        if ui.selectable_label(a.muted, "Mudo").clicked() {
+                            self.worker.set_app_mute(&a.name, !a.muted);
+                        }
+                    });
+                }
+            });
+        });
     }
 
     fn progress(&self, ui: &mut Ui, p: &Palette, t: &Track) {
@@ -170,7 +227,7 @@ impl MediaState {
     }
 }
 
-/// Greyscale artwork or an empty frame with a play mark.
+/// Artwork or an empty frame with a play mark.
 fn art(ui: &mut Ui, p: &Palette, tex: Option<egui::TextureId>, side: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
     match tex {

@@ -1,4 +1,4 @@
-//! Now-playing (Windows SMTC) and master volume (Core Audio) on one worker thread.
+//! Now-playing (Windows SMTC), master volume and per-app volume (Core Audio) on one worker thread.
 //! The thread blocks on a command channel: ~1 Hz poll while a consumer is visible, fully blocked otherwise.
 
 use eframe::egui;
@@ -11,10 +11,18 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Storage::Streams::DataReader;
+use windows::Win32::Foundation::{CloseHandle, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::Media::Audio::{
+    AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
+    ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
+};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows::core::{Interface, PWSTR};
 
 const MAX_THUMB_BYTES: u32 = 8 << 20;
 const FILETIME_UNIX_SECS: u64 = 11_644_473_600; // 1601 -> 1970
@@ -53,7 +61,15 @@ pub fn seek_target(frac: f32, dur_ms: u64) -> u64 {
 pub struct Thumb {
     pub id: u64,
     pub size: [usize; 2],
-    pub gray: Vec<u8>,
+    pub rgba: Vec<u8>,
+}
+
+/// One row of the volume mixer: every audio session of the same program.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppVolume {
+    pub name: String,
+    pub vol: f32,
+    pub muted: bool,
 }
 
 #[derive(Default, Debug)]
@@ -63,6 +79,8 @@ pub struct MediaSnap {
     pub thumb: Option<Arc<Thumb>>,
     /// (scalar 0..1, muted); None when no audio endpoint is available.
     pub volume: Option<(f32, bool)>,
+    /// only filled while the Media tab is open
+    pub apps: Vec<AppVolume>,
     pub error: Option<String>,
 }
 
@@ -74,6 +92,8 @@ enum Cmd {
     Seek(u64),
     Volume(f32),
     Mute(bool),
+    AppVolume(String, f32),
+    AppMute(String, bool),
 }
 
 pub struct MediaWorker {
@@ -124,14 +144,95 @@ impl MediaWorker {
     pub fn set_mute(&self, m: bool) {
         let _ = self.tx.send(Cmd::Mute(m));
     }
+    pub fn set_app_volume(&self, app: &str, v: f32) {
+        let _ = self.tx.send(Cmd::AppVolume(app.into(), v));
+    }
+    pub fn set_app_mute(&self, app: &str, m: bool) {
+        let _ = self.tx.send(Cmd::AppMute(app.into(), m));
+    }
 }
 
-fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
+fn device() -> windows::core::Result<IMMDevice> {
     // SAFETY: COM was initialised on this thread by RoInitialize.
     unsafe {
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+        en.GetDefaultAudioEndpoint(eRender, eConsole)
     }
+}
+
+fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
+    // SAFETY: as above.
+    unsafe { device()?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }
+}
+
+/// Program name of a process, without path and extension.
+pub fn process_name(pid: u32) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    // SAFETY: the handle is closed once; the buffer length is passed in and the written length comes back.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(h);
+        r.ok()?;
+    }
+    let path = String::from_utf16_lossy(&buf[..n as usize]);
+    std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned())
+}
+
+/// Live audio sessions of the default output as (program, volume control).
+fn sessions() -> windows::core::Result<Vec<(String, ISimpleAudioVolume)>> {
+    let mut out = Vec::new();
+    // SAFETY: valid COM interfaces on an initialised thread.
+    unsafe {
+        let list = device()?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+        for i in 0..list.GetCount()? {
+            let Ok(s) = list.GetSession(i) else { continue };
+            if s.GetState().is_ok_and(|st| st == AudioSessionStateExpired) {
+                continue;
+            }
+            let (Ok(info), Ok(vol)) = (s.cast::<IAudioSessionControl2>(), s.cast::<ISimpleAudioVolume>()) else {
+                continue;
+            };
+            let name = if info.IsSystemSoundsSession() == S_OK {
+                Some("Sons do sistema".to_string())
+            } else {
+                info.GetProcessId().ok().and_then(process_name)
+            };
+            if let Some(name) = name {
+                out.push((name, vol));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn read_apps() -> Vec<AppVolume> {
+    let raw = sessions().unwrap_or_default().into_iter().filter_map(|(name, v)| {
+        // SAFETY: valid interface.
+        unsafe { Some(AppVolume { name, vol: v.GetMasterVolume().ok()?, muted: v.GetMute().ok()?.as_bool() }) }
+    });
+    group_apps(raw)
+}
+
+/// One row per program, by name: the loudest session gives the level; muted only when all sessions are.
+fn group_apps(raw: impl Iterator<Item = AppVolume>) -> Vec<AppVolume> {
+    let mut out: Vec<AppVolume> = Vec::new();
+    for a in raw {
+        match out.iter_mut().find(|o| o.name == a.name) {
+            Some(o) => {
+                o.vol = o.vol.max(a.vol);
+                o.muted &= a.muted;
+            }
+            None => out.push(a),
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+fn for_app(app: &str, f: impl Fn(&ISimpleAudioVolume) -> windows::core::Result<()>) -> windows::core::Result<()> {
+    sessions()?.iter().filter(|(n, _)| n == app).try_for_each(|(_, v)| f(v))
 }
 
 fn read_volume() -> Option<(f32, bool)> {
@@ -167,11 +268,14 @@ fn exec(mgr: Option<&Manager>, cmd: Cmd) -> windows::core::Result<()> {
         // SAFETY: valid interface; null event context.
         Cmd::Volume(v) => unsafe { endpoint()?.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null())? },
         Cmd::Mute(m) => unsafe { endpoint()?.SetMute(m, std::ptr::null())? },
+        // SAFETY: valid interfaces; null event context.
+        Cmd::AppVolume(app, v) => for_app(&app, |s| unsafe { s.SetMasterVolume(v.clamp(0.0, 1.0), std::ptr::null()) })?,
+        Cmd::AppMute(app, m) => for_app(&app, |s| unsafe { s.SetMute(m, std::ptr::null()) })?,
     }
     Ok(())
 }
 
-/// Greyscale thumbnail (<= 256 px) of the session's artwork. None when absent or undecodable.
+/// Thumbnail (<= 256 px) of the session's artwork. None when absent or undecodable.
 fn load_thumb(s: &Session, id: u64) -> Option<Thumb> {
     let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
@@ -180,8 +284,8 @@ fn load_thumb(s: &Session, id: u64) -> Option<Thumb> {
     reader.LoadAsync(size).ok()?.join().ok()?;
     let mut buf = vec![0u8; size as usize];
     reader.ReadBytes(&mut buf).ok()?;
-    let g = image::load_from_memory(&buf).ok()?.thumbnail(256, 256).into_luma8();
-    Some(Thumb { id, size: [g.width() as usize, g.height() as usize], gray: g.into_raw() })
+    let g = image::load_from_memory(&buf).ok()?.thumbnail(256, 256).into_rgba8();
+    Some(Thumb { id, size: [g.width() as usize, g.height() as usize], rgba: g.into_raw() })
 }
 
 fn now_filetime_ticks() -> i64 {
@@ -226,8 +330,11 @@ fn run(ctx: &egui::Context, shared: &Mutex<Arc<MediaSnap>>, rx: &mpsc::Receiver<
     let mut cmd = Cmd::Wake;
     loop {
         if !matches!(cmd, Cmd::Wake) {
-            if let Err(e) = exec(mgr.as_ref(), cmd) {
-                error = Some(format!("comando: {e}"));
+            // a dragged slider queues many commands: run them all before the pause below
+            for c in std::iter::once(cmd).chain(rx.try_iter()) {
+                if let Err(e) = exec(mgr.as_ref(), c) {
+                    error = Some(format!("comando: {e}"));
+                }
             }
             std::thread::sleep(Duration::from_millis(150)); // let the player publish the new state
         }
@@ -245,7 +352,9 @@ fn run(ctx: &egui::Context, shared: &Mutex<Arc<MediaSnap>>, rx: &mpsc::Receiver<
             key.clear();
             thumb = None;
         }
-        let snap = MediaSnap { ready: true, thumb: thumb.clone(), track, volume: read_volume(), error: error.clone() };
+        let apps = if level.load(Ordering::Relaxed) == 2 { read_apps() } else { Vec::new() };
+        let snap =
+            MediaSnap { ready: true, thumb: thumb.clone(), track, volume: read_volume(), apps, error: error.clone() };
         *shared.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(snap);
         if level.load(Ordering::Relaxed) > 0 {
             ctx.request_repaint();
@@ -277,6 +386,24 @@ mod tests {
         assert_eq!(extrapolate(9_000, 10_000, true, 5_000), 10_000); // clamp to the end
         assert_eq!(extrapolate(1_000, 0, true, 500), 1_500); // unknown duration: no clamp
         assert_eq!(extrapolate(u64::MAX, 0, true, 5), u64::MAX);
+    }
+
+    #[test]
+    fn mixer_groups_sessions_by_program() {
+        let a = |name: &str, vol, muted| AppVolume { name: name.into(), vol, muted };
+        let got = group_apps([a("Spotify", 0.5, true), a("chrome", 0.2, true), a("chrome", 0.8, false)].into_iter());
+        assert_eq!(got, [a("chrome", 0.8, false), a("Spotify", 0.5, true)]);
+    }
+
+    /// `cargo test real_mixer -- --ignored --nocapture`: only reads the sessions of this machine.
+    #[test]
+    #[ignore]
+    fn real_mixer() {
+        // SAFETY: once on this test thread.
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.expect("com");
+        for a in read_apps() {
+            println!("{a:?}");
+        }
     }
 
     #[test]

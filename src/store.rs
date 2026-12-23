@@ -104,6 +104,8 @@ pub struct NotesData {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    /// position in `theme::THEMES`
+    pub theme: usize,
     pub accent: usize,
     pub ui_scale: f32,
     /// borderless fullscreen on this monitor index (None = normal window)
@@ -130,11 +132,14 @@ pub struct Settings {
     pub home_hidden: Vec<String>,
     /// show the full-window clock after this many idle minutes (0 = never)
     pub clock_after_min: u32,
+    /// remind to stand up after this many minutes at the PC (0 = never)
+    pub break_every_min: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: 0,
             accent: 0,
             ui_scale: 1.0,
             monitor: None,
@@ -156,6 +161,7 @@ impl Default for Settings {
             ignored_version: String::new(),
             home_hidden: Vec::new(),
             clock_after_min: 0,
+            break_every_min: 0,
         }
     }
 }
@@ -169,6 +175,8 @@ impl Settings {
         self.pomo_long = self.pomo_long.clamp(1, 60);
         self.pomo_cycles = self.pomo_cycles.clamp(2, 8);
         self.clock_after_min = self.clock_after_min.min(120);
+        self.break_every_min = self.break_every_min.min(240);
+        self.theme = self.theme.min(crate::theme::THEMES.len() - 1);
         self.accent = self.accent.min(crate::theme::ACCENTS.len() - 1);
         // hand-edited geometry: drop anything that could open an unusable window
         if self.window_size.is_some_and(|s| !s.iter().all(|v| v.is_finite() && (300.0..10000.0).contains(v))) {

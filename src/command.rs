@@ -1,4 +1,4 @@
-//! Ctrl+K command box: jump to tabs, open launchers, add tasks, start timers, quick maths.
+//! Ctrl+K command box: tabs, launchers, tasks, timers, maths, unit conversion, passwords and themes.
 
 use crate::tabs::Tab;
 use crate::theme::{self, Palette};
@@ -14,6 +14,12 @@ pub enum Action {
     TogglePomodoro,
     ClockMode,
     Copy(String),
+    /// make a random password of this length and copy it
+    Password(usize),
+    Theme(usize),
+    LockPc,
+    Shutdown(Duration),
+    CancelShutdown,
 }
 
 #[derive(Default)]
@@ -23,7 +29,11 @@ pub struct CommandBox {
     sel: usize,
 }
 
+/// Converts typed amounts of money: "100 usd em brl" -> ("565,99", "BRL").
+type Money<'a> = dyn Fn(&str) -> Option<(String, &'static str)> + 'a;
+
 const MAX_ROWS: usize = 9;
+const PASSWORD_LEN: usize = 16;
 
 /// Lowercase without Portuguese accents, so "midia" finds "Mídia".
 fn fold(s: &str) -> String {
@@ -156,7 +166,7 @@ fn fmt_number(v: f64) -> String {
 }
 
 /// Rows for a query, best first.
-fn matches(query: &str, launchers: &[String]) -> Vec<(String, Action)> {
+fn matches(query: &str, launchers: &[String], money: &Money) -> Vec<(String, Action)> {
     let raw = query.trim();
     let q = fold(raw);
     let mut out = Vec::new();
@@ -164,12 +174,29 @@ fn matches(query: &str, launchers: &[String]) -> Vec<(String, Action)> {
         let r = fmt_number(v);
         out.push((format!("= {r}   (copiar)"), Action::Copy(r)));
     }
+    if let Some((v, unit)) = crate::convert::convert(&q) {
+        let r = fmt_number(v);
+        out.push((format!("= {r} {unit}   (copiar)"), Action::Copy(r)));
+    }
+    if let Some((r, code)) = money(&q) {
+        out.push((format!("= {r} {code}   (copiar)"), Action::Copy(r)));
+    }
     if let Some((word, rest)) = raw.split_once(' ') {
         let (word, rest) = (fold(word), rest.trim());
         if word == "timer"
             && let Some(d) = parse_duration(rest)
         {
             out.push((format!("Iniciar timer de {}", theme::fmt_clock(d.as_secs())), Action::Timer(d)));
+        }
+        if word == "desligar"
+            && let Some(d) = parse_duration(rest)
+        {
+            out.push((format!("Desligar o PC em {}", theme::fmt_clock(d.as_secs())), Action::Shutdown(d)));
+        }
+        if word == "senha"
+            && let Some(n) = rest.parse().ok().filter(|n| (8..=64).contains(n))
+        {
+            out.push((format!("Gerar e copiar senha de {n} caracteres"), Action::Password(n)));
         }
         if (word == "tarefa" || word == "+") && !rest.is_empty() {
             out.push((format!("Nova tarefa: {rest}"), Action::AddTask(rest.to_string())));
@@ -181,7 +208,12 @@ fn matches(query: &str, launchers: &[String]) -> Vec<(String, Action)> {
         .chain([
             ("Iniciar / pausar pomodoro".to_string(), Action::TogglePomodoro),
             ("Modo relógio".to_string(), Action::ClockMode),
+            (format!("Gerar e copiar senha de {PASSWORD_LEN} caracteres"), Action::Password(PASSWORD_LEN)),
+            ("Bloquear o PC".to_string(), Action::LockPc),
+            ("Desligar o PC em 1 hora".to_string(), Action::Shutdown(Duration::from_secs(3600))),
+            ("Cancelar desligamento".to_string(), Action::CancelShutdown),
         ])
+        .chain(theme::THEMES.iter().enumerate().map(|(i, t)| (format!("Tema {}", t.name), Action::Theme(i))))
         .chain(launchers.iter().enumerate().map(|(i, n)| (format!("Abrir {n}"), Action::Launch(i))));
     out.extend(all.filter(|(label, _)| q.split_whitespace().all(|w| fold(label).contains(w))));
     out.truncate(MAX_ROWS);
@@ -193,7 +225,7 @@ impl CommandBox {
         *self = Self { open: !self.open, ..Self::default() };
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, launchers: &[String]) -> Option<Action> {
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, launchers: &[String], money: &Money) -> Option<Action> {
         if !self.open {
             return None;
         }
@@ -210,14 +242,14 @@ impl CommandBox {
             ui.set_width(460.0);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Buscar aba ou atalho, 12*3, timer 10, tarefa comprar pão")
+                    .hint_text("Buscar, 12*3, 10 km em mi, 50 usd em brl, timer 10, desligar 30")
                     .desired_width(f32::INFINITY),
             );
             r.request_focus();
             if r.changed() {
                 self.sel = 0;
             }
-            let rows = matches(&self.query, launchers);
+            let rows = matches(&self.query, launchers, money);
             let last = rows.len().saturating_sub(1);
             if down {
                 self.sel = if self.sel >= last { 0 } else { self.sel + 1 };
@@ -304,7 +336,7 @@ mod tests {
         let frame = |b: &mut CommandBox, events: Vec<egui::Event>| {
             let mut got = None;
             let input = egui::RawInput { events, ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| got = got.take().or(b.show(ui.ctx(), &pal, &[])));
+            let mut out = ctx.run_ui(input, |ui| got = got.take().or(b.show(ui.ctx(), &pal, &[], &|_| None)));
             out.textures_delta.clear();
             got
         };
@@ -331,11 +363,21 @@ mod tests {
     #[test]
     fn query_finds_things() {
         let l = vec!["Steam".to_string()];
+        let money = |q: &str| (q == "2 usd em brl").then(|| ("10,00".to_string(), "BRL"));
+        let matches = |q: &str, l: &[String]| matches(q, l, &money);
+        assert_eq!(matches("2 USD em BRL", &l), [("= 10,00 BRL   (copiar)".into(), Action::Copy("10,00".into()))]);
+        assert_eq!(matches("desligar 30", &l)[0].1, Action::Shutdown(Duration::from_secs(1800)));
+        assert_eq!(matches("cancelar", &l)[0].1, Action::CancelShutdown);
         assert_eq!(matches("midia", &l)[0].1, Action::Go(Tab::Media));
         assert_eq!(matches("steam", &l)[0].1, Action::Launch(0));
         assert_eq!(matches("timer 5", &l)[0].1, Action::Timer(Duration::from_secs(300)));
         assert_eq!(matches("tarefa Comprar pão", &l)[0].1, Action::AddTask("Comprar pão".into()));
         assert_eq!(matches("7*6", &l)[0].1, Action::Copy("42".into()));
+        assert_eq!(matches("10 km em cm", &l)[0].1, Action::Copy("1000000".into()));
+        assert_eq!(matches("Senha 20", &l)[0].1, Action::Password(20));
+        assert_eq!(matches("senha", &l)[0].1, Action::Password(16));
+        assert!(matches("senha 3", &l).is_empty());
+        assert_eq!(matches("tema roxo", &l)[0].1, Action::Theme(5));
         assert!(matches("zzzz", &l).is_empty());
     }
 }

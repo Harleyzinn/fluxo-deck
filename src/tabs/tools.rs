@@ -1,4 +1,4 @@
-//! "Ferramentas": launchers, clipboard history, latency monitor.
+//! "Ferramentas": launchers, clipboard history, latency monitor, speed test.
 
 use super::Cx;
 use crate::store;
@@ -7,6 +7,7 @@ use crate::tools::ToolsCfg;
 use crate::tools::clipboard::{ClipWorker, Entry, Kind};
 use crate::tools::launcher::{self, Launcher, LauncherData};
 use crate::tools::ping::{self, PingWorker};
+use crate::tools::speed::{self, SpeedTest};
 use eframe::egui::{self, RichText, Ui, vec2};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ enum Section {
     Launchers,
     Clipboard,
     Ping,
+    Speed,
 }
 
 pub struct ToolsState {
@@ -31,6 +33,7 @@ pub struct ToolsState {
     search: String,
     ping: PingWorker,
     new_host: String,
+    speed: SpeedTest,
 }
 
 impl ToolsState {
@@ -44,6 +47,8 @@ impl ToolsState {
         let (clip, w) = ClipWorker::start(ctx.clone(), dir.clone(), c.value.clip_capture, c.value.clip_save);
         warns.extend(w);
         let ping = PingWorker::start(ctx.clone(), c.value.ping_hosts.clone(), c.value.ping_enabled);
+        let (speed, w) = SpeedTest::load(dir.join("speed.json"));
+        warns.extend(w);
         let s = Self {
             section: Section::Launchers,
             cfg: c.value,
@@ -57,6 +62,7 @@ impl ToolsState {
             search: String::new(),
             ping,
             new_host: String::new(),
+            speed,
         };
         (s, warns)
     }
@@ -93,6 +99,7 @@ impl ToolsState {
                 (Section::Launchers, "Atalhos"),
                 (Section::Clipboard, "Área de transferência"),
                 (Section::Ping, "Latência"),
+                (Section::Speed, "Velocidade"),
             ] {
                 ui.selectable_value(&mut self.section, s, name);
             }
@@ -105,12 +112,13 @@ impl ToolsState {
             Section::Launchers => self.launchers_ui(ui, &p),
             Section::Clipboard => self.clipboard_ui(ui, &p),
             Section::Ping => self.ping_ui(ui, &p),
+            Section::Speed => self.speed_ui(ui, &p),
         });
         // the ping worker also needs to know the section is on screen; clipboard repaints likewise
         match self.section {
             Section::Ping => self.ping.touch(),
             Section::Clipboard => self.clip.shared.seen.touch(),
-            Section::Launchers => {}
+            Section::Launchers | Section::Speed => {}
         }
     }
 
@@ -333,6 +341,65 @@ impl ToolsState {
         }
     }
 
+    // ---------------------------------------------------------------- speed
+    fn speed_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        let s = self.speed.snapshot();
+        theme::titled_card(ui, p, "Velocidade da internet", |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if ui.add_enabled(s.phase.is_none(), egui::Button::new("Testar agora")).clicked() {
+                    self.speed.start(ui.ctx().clone());
+                }
+                theme::caption(ui, p, s.phase.unwrap_or("leva uns 15 segundos"));
+            });
+            ui.add_space(6.0);
+            ui.columns(3, |c| {
+                for (ui, (name, v, unit)) in c.iter_mut().zip([
+                    ("Download", s.now.down, "Mbps"),
+                    ("Upload", s.now.up, "Mbps"),
+                    ("Resposta", s.now.ping, "ms"),
+                ]) {
+                    ui.label(RichText::new(name).color(p.muted));
+                    let text = if v > 0.0 { format!("{} {unit}", speed_number(v)) } else { "–".into() };
+                    ui.label(theme::big(text, 34.0, p.text));
+                }
+            });
+            if let Some(e) = &s.err {
+                ui.label(RichText::new(e).small().color(p.danger));
+            }
+            theme::caption(
+                ui,
+                p,
+                format!(
+                    "Usa os servidores da Cloudflare e gasta até {} MB em conexões rápidas. Só roda quando você clica.",
+                    2 * speed::MAX_MB
+                ),
+            );
+        });
+        if s.past.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        theme::titled_card(ui, p, "Testes anteriores", |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::Grid::new("speed_past").num_columns(4).spacing([32.0, 6.0]).show(ui, |ui| {
+                for h in ["Quando", "Download", "Upload", "Resposta"] {
+                    theme::caption(ui, p, h);
+                }
+                ui.end_row();
+                for o in &s.past {
+                    let when = chrono::DateTime::from_timestamp(o.ts, 0)
+                        .map(|t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string());
+                    ui.label(RichText::new(when.unwrap_or_default()).color(p.muted));
+                    ui.label(format!("{} Mbps", speed_number(o.down)));
+                    ui.label(format!("{} Mbps", speed_number(o.up)));
+                    ui.label(format!("{} ms", speed_number(o.ping)));
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
     fn sync_hosts(&mut self) {
         self.ping.set_hosts(self.cfg.ping_hosts.clone());
         self.save_cfg();
@@ -362,6 +429,10 @@ impl ToolsState {
             }
         });
     }
+}
+
+fn speed_number(v: f64) -> String {
+    if v < 10.0 { format!("{v:.1}").replace('.', ",") } else { format!("{v:.0}") }
 }
 
 fn to_plot(s: &VecDeque<Option<f32>>) -> VecDeque<f32> {
