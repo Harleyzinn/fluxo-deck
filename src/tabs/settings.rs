@@ -1,11 +1,21 @@
 //! Settings tab: theme, scale, window behaviour, refresh interval, pomodoro lengths.
 
-use super::Cx;
-use crate::store::Settings;
+use super::home::CARDS;
+use super::{Cx, Tab};
+use crate::store::{self, Settings};
 use crate::theme::{self, ACCENTS, Palette, THEMES};
 use eframe::egui::{self, RichText, Sense, Stroke, Ui, vec2};
+use std::path::PathBuf;
 
-#[derive(Default, Debug, Clone, Copy)]
+/// Backups found on disk (read when the tab opens and after each new one).
+#[derive(Default)]
+pub struct BackupUi {
+    pub data_dir: String,
+    pub found: Option<Vec<PathBuf>>,
+    pub confirm: Option<PathBuf>,
+}
+
+#[derive(Default, Debug)]
 pub struct Changes {
     pub theme: bool,
     pub window: bool,
@@ -13,8 +23,45 @@ pub struct Changes {
     pub refresh: bool,
     pub reset_window: bool,
     pub autostart: bool,
+    pub backup: bool,
+    /// restore this file and restart
+    pub restore: Option<PathBuf>,
     /// anything at all changed (needs saving)
     pub any: bool,
+}
+
+fn backup_ui(ui: &mut Ui, p: &Palette, b: &mut BackupUi, ch: &mut Changes) {
+    let folder = crate::backup::folder();
+    ui.horizontal(|ui| {
+        ch.backup = ui.button("Fazer backup agora").clicked();
+        if ui.button("Abrir pasta").clicked() {
+            let _ = std::fs::create_dir_all(&folder);
+            if let Err(e) = open::that_detached(&folder) {
+                store::log_line(&format!("open backup folder failed: {e}"));
+            }
+        }
+        if ui.button("Recarregar").clicked() {
+            b.found = None;
+        }
+    });
+    theme::caption(ui, p, format!("Os backups ficam em {}", folder.display()));
+    theme::caption(ui, p, "Não inclui a área de transferência. Inclui o endereço da agenda, se houver: guarde bem.");
+    let found = b.found.get_or_insert_with(|| crate::backup::list(&folder));
+    for f in found.iter().take(5) {
+        ui.horizontal(|ui| {
+            let name = f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(RichText::new(name).small());
+            if b.confirm.as_ref() == Some(f) {
+                if ui.small_button(RichText::new("Trocar os dados e reiniciar").color(p.danger)).clicked() {
+                    ch.restore = b.confirm.take();
+                } else if ui.small_button("Cancelar").clicked() {
+                    b.confirm = None;
+                }
+            } else if ui.small_button("Restaurar").clicked() {
+                b.confirm = Some(f.clone());
+            }
+        });
+    }
 }
 
 /// Miniature of a theme: its background, a card, two text lines and the accent.
@@ -49,12 +96,55 @@ fn theme_swatch(ui: &mut Ui, p: &Palette, look: &Palette, name: &str, sel: bool)
     resp.clicked()
 }
 
+/// Labels that toggle on click and change places when dragged. Returns true when something changed.
+fn chips(
+    ui: &mut Ui,
+    p: &Palette,
+    id: &'static str,
+    mut items: Vec<(String, &str)>,
+    hidden: &mut Vec<String>,
+    order: &mut Vec<String>,
+) -> bool {
+    store::arrange(&mut items, order, |i| i.0.clone());
+    let (mut toggle, mut moved) = (None, None);
+    ui.horizontal_wrapped(|ui| {
+        for (i, (key, label)) in items.iter().enumerate() {
+            let on = !hidden.contains(key);
+            let r = ui.add(egui::Button::selectable(on, *label).sense(Sense::click_and_drag()));
+            if r.clicked() {
+                toggle = Some(key.clone());
+            }
+            // the list's id travels along, so a card can not be dropped on the menu
+            r.dnd_set_drag_payload((id, i));
+            if r.dnd_hover_payload::<(&str, usize)>().is_some_and(|d| d.0 == id && d.1 != i) {
+                ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, p.accent), egui::StrokeKind::Outside);
+            }
+            if let Some(d) = r.dnd_release_payload::<(&str, usize)>().filter(|d| d.0 == id && d.1 != i) {
+                moved = Some((d.1, i));
+            }
+        }
+    });
+    if let Some(k) = &toggle {
+        if hidden.contains(k) {
+            hidden.retain(|h| h != k);
+        } else {
+            hidden.push(k.clone());
+        }
+    }
+    if let Some((from, to)) = moved {
+        let it = items.remove(from);
+        items.insert(to, it);
+        *order = items.into_iter().map(|i| i.0).collect();
+    }
+    toggle.is_some() || moved.is_some()
+}
+
 pub fn show(
     ui: &mut Ui,
     cx: &Cx,
     s: &mut Settings,
     scale_draft: &mut f32,
-    data_dir: &str,
+    backup: &mut BackupUi,
     upd: &mut crate::update::Updater,
     autostart: &mut bool,
 ) -> Changes {
@@ -134,25 +224,23 @@ pub fn show(
             });
 
             ui.add_space(4.0);
+            let hint = "Clique mostra ou esconde · arraste para mudar a ordem";
             theme::titled_card(ui, &p, "Cartões da Home", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (key, label) in super::home::CARDS {
-                        let on = !s.home_hidden.iter().any(|h| h == key);
-                        if ui.selectable_label(on, label).clicked() {
-                            if on {
-                                s.home_hidden.push(key.into());
-                            } else {
-                                s.home_hidden.retain(|h| h != key);
-                            }
-                            ch.any = true;
-                        }
-                    }
-                });
+                let items = CARDS.map(|(k, l)| (k.to_string(), l)).to_vec();
+                ch.any |= chips(ui, &p, "home_chips", items, &mut s.home_hidden, &mut s.home_order);
+                theme::caption(ui, &p, hint);
+            });
+            ui.add_space(4.0);
+            theme::titled_card(ui, &p, "Menu lateral", |ui| {
+                let items = Tab::movable().into_iter().map(|t| (t.key(), t.label())).collect();
+                ch.any |= chips(ui, &p, "tab_chips", items, &mut s.tabs_hidden, &mut s.tabs_order);
+                theme::caption(ui, &p, hint);
+                theme::caption(ui, &p, "Abas escondidas continuam acessíveis pelo Ctrl+K.");
             });
             ui.add_space(4.0);
             theme::titled_card(ui, &p, "Atalhos do teclado", |ui| {
                 for (k, what) in [
-                    ("Ctrl+K", "busca, contas, unidades, timer, tarefas, senha e temas"),
+                    ("Ctrl+K", "busca, contas, unidades, timer, lembretes, tarefas, notas, gastos, QR code e temas"),
                     ("Ctrl+1 a 9", "vai direto para a aba"),
                     ("F10", "modo relógio"),
                     ("F11", "tela cheia"),
@@ -165,10 +253,13 @@ pub fn show(
             });
 
             let ui = &mut cols[1];
-            theme::titled_card(ui, &p, "Atualização", |ui| {
+            theme::titled_card(ui, &p, "Monitor do sistema", |ui| {
                 let r =
                     ui.add(egui::Slider::new(&mut s.refresh_ms, 500..=5000).suffix(" ms").text("intervalo do monitor"));
                 ch.refresh |= r.changed();
+                ch.any |= ui
+                    .checkbox(&mut s.notify_low, "Avisar quando o disco ou a memória estiverem quase cheios")
+                    .changed();
             });
             ui.add_space(4.0);
             theme::titled_card(ui, &p, "Pomodoro", |ui| {
@@ -196,10 +287,58 @@ pub fn show(
             ui.add_space(4.0);
             theme::titled_card(ui, &p, "Dados", |ui| {
                 theme::caption(ui, &p, "Notas, tarefas e configurações ficam em:");
-                ui.label(RichText::new(data_dir).monospace().small());
+                ui.label(RichText::new(&backup.data_dir).monospace().small());
+                ui.add_space(6.0);
+                backup_ui(ui, &p, backup, &mut ch);
             });
         });
     });
     ch.any |= ch.theme || ch.window || ch.scale || ch.refresh;
     ch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+
+    /// Real egui frames with a synthetic mouse: a click hides, a drag reorders.
+    #[test]
+    fn chips_click_and_drag() {
+        let ctx = egui::Context::default();
+        let p = Palette::new(&Settings::default());
+        let (mut hidden, mut order) = (vec![], vec![]);
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>, hidden: &mut Vec<String>, order: &mut Vec<String>| {
+            time += 0.1;
+            let rect = egui::Rect::from_min_size(Pos2::ZERO, vec2(600.0, 200.0));
+            let input = egui::RawInput { events, time: Some(time), screen_rect: Some(rect), ..Default::default() };
+            let mut changed = false;
+            let mut out = ctx.run_ui(input, |ui| {
+                let items = ["a", "b", "c"].map(|k| (k.to_string(), "botao")).to_vec();
+                changed |= chips(ui, &p, "t", items, hidden, order);
+            });
+            out.textures_delta.clear();
+            changed
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let (first, third) = (Pos2::new(20.0, 12.0), Pos2::new(125.0, 12.0));
+        frame(vec![], &mut hidden, &mut order);
+        frame(vec![Event::PointerMoved(first)], &mut hidden, &mut order);
+        frame(vec![button(first, true)], &mut hidden, &mut order);
+        assert!(frame(vec![button(first, false)], &mut hidden, &mut order));
+        assert_eq!((hidden.clone(), order.len()), (vec!["a".to_string()], 0));
+
+        frame(vec![button(first, true)], &mut hidden, &mut order);
+        frame(vec![Event::PointerMoved(Pos2::new(70.0, 12.0))], &mut hidden, &mut order);
+        frame(vec![Event::PointerMoved(third)], &mut hidden, &mut order);
+        assert!(frame(vec![button(third, false)], &mut hidden, &mut order));
+        assert_eq!(order, ["b", "c", "a"]);
+        assert_eq!(hidden, ["a"]); // a drag is not a click
+    }
 }

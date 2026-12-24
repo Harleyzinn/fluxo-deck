@@ -12,6 +12,8 @@ pub fn http_agent(timeout: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        // compression would distort the speed test; some servers (G1) compress anyway, and that is decoded
+        .accept_encoding("identity")
         // Windows' own certificate store: the bundled list rejects some valid servers
         .tls_config(
             TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build(),
@@ -23,7 +25,7 @@ pub fn http_agent(timeout: Duration) -> ureq::Agent {
 /// Blocking GET with timeout and a 5 MB body cap (own thread only). Errors are plain text.
 pub fn http_get(url: &str) -> Result<String, String> {
     let mut resp = http_agent(Duration::from_secs(20)).get(url).call().map_err(|e| format!("rede: {e}"))?;
-    resp.body_mut().with_config().limit(5_000_000).read_to_string().map_err(|e| format!("rede: {e}"))
+    resp.body_mut().with_config().limit(5_000_000).lossy_utf8(true).read_to_string().map_err(|e| format!("rede: {e}"))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

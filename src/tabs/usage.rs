@@ -4,7 +4,7 @@ use super::Cx;
 use crate::store;
 use crate::theme::{self, Palette};
 use chrono::{Datelike, Days, NaiveDate};
-use eframe::egui::{self, Align2, FontId, RichText, Sense, Ui, vec2};
+use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -25,14 +25,28 @@ type Day = BTreeMap<String, u32>;
 struct UsageData {
     paused: bool,
     days: BTreeMap<NaiveDate, Day>,
+    /// what to call each program on screen
+    names: BTreeMap<String, String>,
+    /// minutes per day; the user is warned once when a program passes it
+    limits: BTreeMap<String, u32>,
+    #[serde(skip)]
+    alert: Option<String>,
 }
 
 impl UsageData {
-    fn add(&mut self, today: NaiveDate, app: &str, secs: u32) {
+    /// Returns true when this passed the program's daily limit.
+    fn add(&mut self, today: NaiveDate, app: &str, secs: u32) -> bool {
         let t = self.days.entry(today).or_default().entry(app.to_string()).or_default();
+        let before = *t;
         *t = t.saturating_add(secs);
+        let passed = self.limits.get(app).is_some_and(|m| *m > 0 && before / 60 < *m && *t / 60 >= *m);
         let oldest = today - Days::new(KEEP_DAYS - 1);
         self.days.retain(|d, _| *d >= oldest);
+        passed
+    }
+
+    fn label<'a>(&'a self, app: &'a str) -> &'a str {
+        self.names.get(app).map_or(app, |s| s)
     }
 
     /// Programs of the last `n` days, most used first, and their sum.
@@ -50,16 +64,16 @@ impl UsageData {
     }
 }
 
-/// Program in front right now, or None when nobody is at the PC.
-fn current() -> Option<String> {
+/// Program in front right now as (key, label), or None when nobody is at the PC.
+fn current() -> Option<(String, String)> {
     let (pid, fullscreen) = crate::win::foreground()?;
-    let name = crate::media::process_name(pid)?;
+    let crate::media::Program { name, label } = crate::media::program(pid)?;
     // the desktop also "fills the screen", and so does this app on its monitor
     let watching = fullscreen && pid != std::process::id() && !name.eq_ignore_ascii_case("explorer");
     if name.eq_ignore_ascii_case("LockApp") || (crate::win::idle() >= AWAY && !watching) {
         return None;
     }
-    Some(pretty(&name))
+    Some((pretty(&name), label))
 }
 
 fn pretty(name: &str) -> String {
@@ -96,7 +110,7 @@ pub struct UsageState {
 }
 
 impl UsageState {
-    pub fn load(path: PathBuf) -> (Self, Option<String>) {
+    pub fn load(path: PathBuf, ctx: egui::Context) -> (Self, Option<String>) {
         let l = store::load_or_default::<UsageData>(&path);
         let data = Arc::new(Mutex::new(l.value));
         let (quit, rx) = mpsc::channel::<()>();
@@ -110,9 +124,17 @@ impl UsageState {
                 let paused = lock(&d).paused;
                 if secs <= 3 * TICK.as_secs()
                     && !paused
-                    && let Some(app) = current()
+                    && let Some((app, label)) = current()
                 {
-                    lock(&d).add(chrono::Local::now().date_naive(), &app, secs as u32);
+                    let mut d = lock(&d);
+                    if d.add(chrono::Local::now().date_naive(), &app, secs as u32) {
+                        let limit = fmt(d.limits[&app] * 60);
+                        d.alert = Some(format!("Você passou do limite de {limit} de {label} hoje"));
+                        ctx.request_repaint();
+                    }
+                    if d.names.get(&app) != Some(&label) {
+                        d.names.insert(app, label);
+                    }
                     dirty = true;
                 }
                 if dirty && saved.elapsed() >= SAVE_EVERY {
@@ -131,6 +153,23 @@ impl UsageState {
 
     fn save(&self) -> Option<String> {
         store::save_atomic(&self.path, &*lock(&self.data)).err().map(|e| format!("Falha ao salvar: {e}"))
+    }
+
+    /// Warning of a limit just passed, once.
+    pub fn take_alert(&self) -> Option<String> {
+        lock(&self.data).alert.take()
+    }
+
+    /// "3 h 20 min" used today, None when nothing was counted.
+    pub fn today(&self, today: NaiveDate) -> Option<String> {
+        let total: u32 = lock(&self.data).days.get(&today)?.values().sum();
+        (total >= 60).then(|| fmt(total))
+    }
+
+    pub fn flush(&self) {
+        if let Some(e) = self.save() {
+            store::log_line(&e);
+        }
     }
 
     pub fn stop(&self) {
@@ -173,27 +212,45 @@ impl UsageState {
             ui.label(RichText::new(e).small().color(p.danger));
         }
         ui.add_space(6.0);
+        let mut new_limit = None;
         let d = lock(&self.data);
         let (apps, total) = d.top(today, self.period);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             theme::titled_card(ui, &p, "Últimos 7 dias", |ui| {
-                ui.set_min_width(ui.available_width());
                 week_chart(ui, &p, &d, today);
             });
             ui.add_space(6.0);
             theme::titled_card(ui, &p, "Por programa", |ui| {
-                ui.set_min_width(ui.available_width());
                 ui.label(theme::big(fmt(total), 34.0, p.text));
                 ui.add_space(4.0);
                 for (app, secs) in apps.iter().take(20) {
                     ui.horizontal(|ui| {
-                        ui.label(app);
+                        ui.label(d.label(app)).on_hover_text(app);
+                        let old = d.limits.get(app).copied().unwrap_or(0);
+                        let mut m = old;
+                        let drag = egui::DragValue::new(&mut m)
+                            .range(0..=960)
+                            .speed(1.0)
+                            .custom_formatter(|v, _| if v < 1.0 { "sem limite".into() } else { format!("limite {}", fmt(v as u32 * 60)) });
+                        ui.scope(|ui| {
+                            ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
+                            ui.add(drag).on_hover_text("Limite por dia: arraste, ou clique e digite os minutos");
+                        });
+                        if m != old {
+                            new_limit = Some((app.clone(), m));
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             theme::caption(ui, &p, format!("{:.0}%", 100.0 * *secs as f32 / total.max(1) as f32));
                             ui.label(RichText::new(fmt(*secs)).strong());
                         });
                     });
-                    theme::hbar(ui, &p, *secs as f32 / apps[0].1.max(1) as f32, p.accent, 6.0);
+                    let used = d.days.get(&today).and_then(|day| day.get(app)).copied().unwrap_or(0);
+                    let over = d.limits.get(app).is_some_and(|m| *m > 0 && used / 60 >= *m);
+                    let col = if over { p.danger } else { p.accent };
+                    theme::hbar(ui, &p, *secs as f32 / apps[0].1.max(1) as f32, col, 6.0);
+                    if over {
+                        ui.label(RichText::new("passou do limite de hoje").small().color(p.danger));
+                    }
                     ui.add_space(4.0);
                 }
                 if apps.is_empty() {
@@ -206,6 +263,16 @@ impl UsageState {
                 "Conta só o programa da janela da frente, com o Deck aberto. Fica só neste PC, por 30 dias; títulos de janelas e sites não são registrados.",
             );
         });
+        drop(d);
+        if let Some((app, m)) = new_limit {
+            let mut d = lock(&self.data);
+            if m == 0 {
+                d.limits.remove(&app);
+            } else {
+                d.limits.insert(app, m);
+            }
+            // written by the tracker within a minute, and on exit
+        }
         ui.ctx().request_repaint_after(TICK);
     }
 
@@ -217,7 +284,7 @@ impl UsageState {
             ui.label(theme::big(fmt(total), 30.0, p.text));
             for (app, secs) in apps.iter().take(3) {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(app).small().color(p.muted));
+                    ui.label(RichText::new(d.label(app)).small().color(p.muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(fmt(*secs)).small());
                     });
@@ -231,31 +298,17 @@ impl UsageState {
 }
 
 fn week_chart(ui: &mut Ui, p: &Palette, d: &UsageData, today: NaiveDate) {
-    let days: Vec<(NaiveDate, u32)> = (0..7)
+    let days: Vec<_> = (0..7)
         .rev()
-        .map(|i| today - Days::new(i))
-        .map(|day| (day, d.days.get(&day).map_or(0, |m| m.values().sum())))
+        .map(|i| {
+            let day = today - Days::new(i);
+            let secs: u32 = d.days.get(&day).map_or(0, |m| m.values().sum());
+            let name = crate::agenda::WD_SHORT[day.weekday().num_days_from_monday() as usize];
+            let text = if secs >= 60 { format!("{}:{:02}", secs / 3600, secs / 60 % 60) } else { String::new() };
+            (if i == 0 { "hoje" } else { name }.to_string(), secs as f32, text)
+        })
         .collect();
-    let max = days.iter().map(|x| x.1).max().unwrap_or(0).max(1) as f32;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 130.0), Sense::hover());
-    let w = rect.width() / 7.0;
-    for (i, (day, secs)) in days.iter().enumerate() {
-        let x = rect.left() + w * (i as f32 + 0.5);
-        let (top, base) = (rect.top() + 18.0, rect.bottom() - 18.0);
-        let y = base - (base - top) * *secs as f32 / max;
-        let half = (w * 0.3).min(34.0);
-        let bar = egui::Rect::from_min_max(egui::pos2(x - half, y), egui::pos2(x + half, base));
-        let is_today = *day == today;
-        ui.painter().rect_filled(bar, 3, if is_today { p.accent } else { p.accent.gamma_multiply(0.5) });
-        let font = FontId::proportional(11.5);
-        if *secs >= 60 {
-            let t = format!("{}:{:02}", secs / 3600, secs / 60 % 60);
-            ui.painter().text(egui::pos2(x, y - 2.0), Align2::CENTER_BOTTOM, t, font.clone(), p.text);
-        }
-        let name = crate::agenda::WD_SHORT[day.weekday().num_days_from_monday() as usize];
-        let label = if is_today { "hoje" } else { name };
-        ui.painter().text(egui::pos2(x, rect.bottom()), Align2::CENTER_BOTTOM, label, font, p.muted);
-    }
+    theme::bars(ui, p, &days);
 }
 
 #[cfg(test)]
@@ -279,6 +332,20 @@ mod tests {
         assert!(json.contains("\"2026-12-22\":{\"A\":5"), "{json}");
         let back: UsageData = serde_json::from_str(&json).expect("back");
         assert_eq!(back.days, u.days);
+    }
+
+    #[test]
+    fn limit_warns_once() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 22).expect("date");
+        let mut u = UsageData::default();
+        u.limits.insert("A".into(), 1);
+        let hits: Vec<bool> = (0..14).map(|_| u.add(day, "A", 5)).collect();
+        assert_eq!(hits.iter().filter(|h| **h).count(), 1);
+        assert!(hits[11]); // the 12th step completes the minute
+        assert!(!u.add(day, "B", 500));
+        u.limits.insert("B".into(), 0); // edited by hand
+        assert!(!u.add(day, "B", 500));
+        assert!(!u.add(day.succ_opt().expect("next"), "A", 5)); // a new day starts from zero
     }
 
     #[test]

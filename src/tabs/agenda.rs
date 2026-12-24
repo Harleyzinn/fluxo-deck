@@ -13,6 +13,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration as StdDuration, Instant};
 
 const SAVE_DEBOUNCE: StdDuration = StdDuration::from_millis(700);
+/// How late a reminder may still be shown.
+const LATE_MIN: i64 = 12 * 60;
 const REPEATS: [&str; 5] = ["Não repete", "Diário", "Semanal", "Mensal", "Anual"];
 
 /// One occurrence of an event on a given date.
@@ -196,21 +198,34 @@ impl AgendaState {
         out
     }
 
+    /// One-off reminder at that moment.
+    pub fn add_reminder(&mut self, at: chrono::NaiveDateTime, title: String) {
+        let id = self.next_id();
+        let (date, time) = (at.date(), Some(at.time()));
+        self.data.events.push(Event { id, title, date, time, remind: Some(0), ..Event::default() });
+        self.touch();
+    }
+
     /// Fire due reminders (banner + Windows toast). Cheap: reads the cached 2-day window.
     pub fn tick(&mut self, now: DateTime<Local>, notify: bool) {
         let (today, now) = (now.date_naive(), now.naive_local());
         let mut fire = vec![];
-        for o in self.range(today, today + Duration::days(1)) {
+        for o in self.range(today - Duration::days(1), today + Duration::days(1)) {
             let (Some(t), Some(m)) = (o.time, o.remind) else { continue };
             let start = o.date.and_time(t);
+            // the user's own ones still show up when the Deck was closed at the time; a synced calendar
+            // would bring back the whole day at once
+            let late = if o.feed { i64::from(o.dur.max(1)) } else { i64::from(o.dur).max(LATE_MIN) };
             let key = format!("{}|{}|{}", o.date, o.key_id, t.format("%H:%M"));
             if start - Duration::minutes(i64::from(m)) <= now
-                && now < start + Duration::minutes(i64::from(o.dur.max(1)))
+                && now < start + Duration::minutes(late)
                 && !self.data.fired.contains(&key)
             {
                 let left = (start - now).num_minutes();
                 let when = if left > 0 {
                     format!("em {left} min ({})", t.format("%H:%M"))
+                } else if left < -1 {
+                    format!("era às {}", t.format("%H:%M"))
                 } else {
                     format!("agora ({})", t.format("%H:%M"))
                 };
@@ -223,7 +238,11 @@ impl AgendaState {
         let mut changed = before != self.data.fired.len();
         for (key, text) in fire {
             self.data.fired.push(key);
-            self.alert = Some(text.clone());
+            // two at the same moment are both shown
+            self.alert = Some(match self.alert.take() {
+                Some(old) => format!("{old}\n{text}"),
+                None => text.clone(),
+            });
             if notify {
                 toast(text);
             }
@@ -592,7 +611,6 @@ impl AgendaState {
 
     fn countdowns_full(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
         theme::titled_card(ui, p, "Contagem regressiva", |ui| {
-            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (name, date) = &mut self.new_count;
                 ui.add(egui::TextEdit::singleline(name).hint_text("Viagem, prova, aniversário…").desired_width(260.0));
@@ -779,5 +797,35 @@ fn heatmap(ui: &mut Ui, p: &Palette, done: &std::collections::BTreeSet<NaiveDate
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reminders_show_once_even_late() {
+        let now = Local::now();
+        let path = std::env::temp_dir().join(format!("deck-agenda-{}.json", std::process::id()));
+        let (mut s, _) = AgendaState::load(path, egui::Context::default(), now.date_naive());
+        let at = |min| now.naive_local() + Duration::minutes(min);
+        s.add_reminder(at(5), "depois".into());
+        s.tick(now, false);
+        assert!(s.alert.is_none());
+        assert!(s.next_deadline(now) <= StdDuration::from_secs(301));
+        s.add_reminder(at(-90), "perdido".into());
+        s.add_reminder(at(0), "agora".into());
+        s.add_reminder(at(-60 * 13), "velho".into());
+        s.tick(now, false);
+        let text = s.alert.take().expect("alert");
+        assert!(
+            text.contains("perdido · era às") && text.contains("agora · agora") && !text.contains("velho"),
+            "{text}"
+        );
+        s.tick(now, false);
+        assert!(s.alert.is_none());
+        s.tick(now + Duration::minutes(5), false);
+        assert!(s.alert.as_ref().is_some_and(|a| a.contains("depois")));
     }
 }

@@ -115,6 +115,76 @@ mod imp {
         }
     }
 
+    /// Ask a program's windows to close, or end it at once with `force`. `name` is what the list showed:
+    /// Windows reuses process numbers, so the program there now may be another one.
+    pub fn close_program(pid: u32, name: &str, force: bool) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            QueryFullProcessImageNameW, TerminateProcess,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+        };
+        /// (process, windows asked to close)
+        unsafe extern "system" fn ask(w: HWND, data: LPARAM) -> i32 {
+            // SAFETY: `data` is the tuple below, alive during EnumWindows.
+            unsafe {
+                let (pid, asked) = &mut *(data as *mut (u32, u32));
+                let mut owner = 0;
+                GetWindowThreadProcessId(w, &mut owner);
+                if owner == *pid && IsWindowVisible(w) != 0 && PostMessageW(w, WM_CLOSE, 0, 0) != 0 {
+                    *asked += 1;
+                }
+            }
+            1
+        }
+        if pid == std::process::id() {
+            return Err("Para fechar o Deck, use Sair".into());
+        }
+        // SAFETY: the handle is checked and closed once; the buffer length is passed in and comes back.
+        unsafe {
+            let rights = PROCESS_QUERY_LIMITED_INFORMATION | if force { PROCESS_TERMINATE } else { 0 };
+            let h = OpenProcess(rights, 0, pid);
+            if h.is_null() {
+                return Err(format!("O Windows não deixa fechar {name}, ou ele já fechou"));
+            }
+            let mut buf = [0u16; 1024];
+            let mut n = buf.len() as u32;
+            let known = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) != 0;
+            let path = String::from_utf16_lossy(&buf[..if known { n as usize } else { 0 }]);
+            let result = match may_close(&path, name, &std::env::var("SystemRoot").unwrap_or_default()) {
+                Err(e) => Err(e),
+                Ok(()) if force => {
+                    if TerminateProcess(h, 1) != 0 {
+                        Ok(())
+                    } else {
+                        Err(format!("Não consegui encerrar {name}"))
+                    }
+                }
+                Ok(()) => {
+                    let mut data = (pid, 0u32);
+                    EnumWindows(Some(ask), &raw mut data as LPARAM);
+                    if data.1 > 0 { Ok(()) } else { Err(format!("{name} não tem janela para fechar; use Forçar")) }
+                }
+            };
+            CloseHandle(h);
+            result
+        }
+    }
+
+    fn may_close(path: &str, name: &str, windows: &str) -> Result<(), String> {
+        let (path, windows) = (path.to_lowercase(), windows.to_lowercase());
+        if path.rsplit('\\').next() != Some(name.to_lowercase().as_str()) {
+            return Err(format!("{name} já fechou"));
+        }
+        // ending one of these can take the whole PC down
+        if windows.is_empty() || path.starts_with(&format!("{windows}\\")) {
+            return Err(format!("{name} faz parte do Windows, então não mexo nele"));
+        }
+        Ok(())
+    }
+
     /// Process that owns the window in front, and whether that window covers its whole monitor.
     pub fn foreground() -> Option<(u32, bool)> {
         use windows_sys::Win32::Foundation::RECT;
@@ -258,6 +328,37 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
+        use super::*;
+
+        #[test]
+        fn only_closes_the_right_program() {
+            let ok = |path, name| may_close(path, name, r"C:\Windows").is_ok();
+            assert!(ok(r"D:\Jogos\A.exe", "a.exe"));
+            assert!(!ok(r"D:\Jogos\B.exe", "A.exe") && !ok("", "A.exe"));
+            assert!(!ok(r"c:\windows\System32\svchost.exe", "svchost.exe"));
+            assert!(may_close(r"D:\A.exe", "A.exe", "").is_err());
+            assert!(close_program(std::process::id(), "x", true).is_err());
+
+            // a sleeping copy of this test program
+            let exe = std::env::current_exe().expect("exe");
+            let name = exe.file_name().expect("name").to_string_lossy().into_owned();
+            let mut child = std::process::Command::new(&exe)
+                .args(["sleeper", "--ignored"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn");
+            assert!(close_program(child.id(), "outro.exe", true).is_err());
+            assert!(close_program(child.id(), &name, false).is_err_and(|e| e.contains("Forçar")));
+            assert!(child.try_wait().expect("wait").is_none());
+            assert_eq!(close_program(child.id(), &name, true), Ok(()));
+            assert_eq!(child.wait().expect("wait").code(), Some(1));
+        }
+
+        #[test]
+        #[ignore = "helper: started by only_closes_the_right_program"]
+        fn sleeper() {
+            std::thread::sleep(Duration::from_secs(20));
+        }
         #[test]
         fn passwords() {
             let a = super::password(16).expect("rng");
@@ -310,6 +411,9 @@ mod imp {
     }
     pub fn foreground() -> Option<(u32, bool)> {
         None
+    }
+    pub fn close_program(_: u32, _: &str, _: bool) -> Result<(), String> {
+        Err("só no Windows".into())
     }
     pub fn shut_down() -> Result<(), String> {
         Err("só no Windows".into())

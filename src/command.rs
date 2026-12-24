@@ -2,6 +2,7 @@
 
 use crate::tabs::Tab;
 use crate::theme::{self, Palette};
+use chrono::{Days, NaiveDateTime, NaiveTime};
 use eframe::egui::{self, Key, Modifiers, RichText, vec2};
 use std::time::Duration;
 
@@ -10,6 +11,8 @@ pub enum Action {
     Go(Tab),
     Launch(usize),
     AddTask(String),
+    Note(String),
+    Remind(NaiveDateTime, String),
     Timer(Duration),
     TogglePomodoro,
     ClockMode,
@@ -20,6 +23,10 @@ pub enum Action {
     LockPc,
     Shutdown(Duration),
     CancelShutdown,
+    /// cents, what for
+    Spend(i64, String),
+    /// show this text as a QR code
+    Qr(String),
 }
 
 #[derive(Default)]
@@ -69,6 +76,61 @@ fn parse_duration(s: &str) -> Option<Duration> {
         num.trim().parse::<u64>().ok()?.checked_mul(mul)?
     };
     (1..=36_000).contains(&secs).then(|| Duration::from_secs(secs))
+}
+
+/// "15:30 ligar", "20 min tirar o bolo", "amanhã 9:00 médico", "25/12 10:00 ligar". A time that already
+/// passed today means tomorrow.
+fn parse_reminder(text: &str, now: NaiveDateTime) -> Option<(NaiveDateTime, String)> {
+    let clock = |w: &str| {
+        let w = w.trim_end_matches(',');
+        // "15h" is a time only after "às"; alone it is a duration, as in "timer 1h"
+        NaiveTime::parse_from_str(w, "%H:%M")
+            .ok()
+            .or_else(|| NaiveTime::parse_from_str(&w.replace('h', ":"), "%H:%M").ok())
+    };
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    let mut take = |n: usize| words.drain(..n.min(words.len())).collect::<Vec<_>>();
+    let mut first = *take(1).first()?;
+    if matches!(fold(first).as_str(), "em" | "daqui") {
+        first = take(1).first()?;
+    }
+    let mut day = None;
+    if matches!(fold(first).as_str(), "hoje" | "amanha") {
+        day = now.date().checked_add_days(Days::new(u64::from(fold(first) == "amanha")));
+        first = take(1).first()?;
+    } else if first.contains('/') {
+        day = Some(crate::agenda::parse_user_date(first, now.date())?);
+        first = take(1).first()?;
+    }
+    let at = matches!(fold(first).as_str(), "as" | "a");
+    if at {
+        first = take(1).first()?;
+    }
+    let time = clock(first)
+        .or_else(|| first.strip_suffix('h').filter(|_| at || day.is_some()).and_then(|h| clock(&format!("{h}:00"))));
+    let when = match (time, day) {
+        (Some(t), Some(d)) => Some(d.and_time(t)).filter(|w| *w > now)?,
+        (Some(t), None) if now.date().and_time(t) > now => now.date().and_time(t),
+        (Some(t), None) => now.date().succ_opt()?.and_time(t),
+        (None, Some(_)) => return None,
+        (None, None) => {
+            // a bare number is not enough: "lembrar 2 pães"
+            let span = if first.ends_with(|c: char| c.is_ascii_digit()) {
+                let unit = *take(1).first()?;
+                let unit = match unit {
+                    "min" | "minuto" | "minutos" | "m" => "min",
+                    "h" | "hora" | "horas" => "h",
+                    _ => return None,
+                };
+                format!("{first}{unit}")
+            } else {
+                first.to_string()
+            };
+            now.checked_add_signed(chrono::Duration::from_std(parse_duration(&span)?).ok()?)?
+        }
+    };
+    let what = words.join(" ");
+    (!what.is_empty()).then_some((when, what))
 }
 
 /// Basic calculator: + - * / % ^ and parentheses; accepts a decimal comma.
@@ -198,6 +260,23 @@ fn matches(query: &str, launchers: &[String], money: &Money) -> Vec<(String, Act
         {
             out.push((format!("Gerar e copiar senha de {n} caracteres"), Action::Password(n)));
         }
+        if word == "gasto"
+            && let Some((cents, what)) = crate::tabs::money::parse_entry(rest)
+        {
+            let label = format!("Lançar gasto de {} {what}", crate::tabs::money::brl(cents));
+            out.push((label.trim_end().to_string(), Action::Spend(cents, what)));
+        }
+        if matches!(word.as_str(), "lembrar" | "lembrete")
+            && let Some((at, what)) = parse_reminder(rest, chrono::Local::now().naive_local())
+        {
+            out.push((format!("Lembrar {}: {what}", at.format("%d/%m às %H:%M")), Action::Remind(at, what)));
+        }
+        if matches!(word.as_str(), "nota" | "anotar") && !rest.is_empty() {
+            out.push((format!("Anotar: {rest}"), Action::Note(rest.to_string())));
+        }
+        if word == "qr" && !rest.is_empty() {
+            out.push((format!("QR code de {rest}"), Action::Qr(rest.to_string())));
+        }
         if (word == "tarefa" || word == "+") && !rest.is_empty() {
             out.push((format!("Nova tarefa: {rest}"), Action::AddTask(rest.to_string())));
         }
@@ -242,7 +321,7 @@ impl CommandBox {
             ui.set_width(460.0);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Buscar, 12*3, 10 km em mi, 50 usd em brl, timer 10, desligar 30")
+                    .hint_text("Buscar, 12*3, 10 km em mi, 50 usd em brl, timer 10, gasto 25 almoço")
                     .desired_width(f32::INFINITY),
             );
             r.request_focus();
@@ -326,6 +405,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reminders() {
+        let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").expect("date");
+        let now = at("2026-12-23 14:00");
+        for (text, want) in [
+            ("15:30 ligar pro João", Some(("2026-12-23 15:30", "ligar pro João"))),
+            ("às 15h ligar", Some(("2026-12-23 15:00", "ligar"))),
+            ("9:00 acordar", Some(("2026-12-24 09:00", "acordar"))),
+            ("20 min tirar o bolo", Some(("2026-12-23 14:20", "tirar o bolo"))),
+            ("em 20min bolo", Some(("2026-12-23 14:20", "bolo"))),
+            ("1h pausa", Some(("2026-12-23 15:00", "pausa"))),
+            ("10 h dormir", Some(("2026-12-24 00:00", "dormir"))),
+            ("Amanhã 9:00 médico", Some(("2026-12-24 09:00", "médico"))),
+            ("amanhã às 9h30 médico", Some(("2026-12-24 09:30", "médico"))),
+            ("25/12 10:00 ligar", Some(("2026-12-25 10:00", "ligar"))),
+            ("hoje 9:00 tarde demais", None),
+            ("2 pães", None),
+            ("15:30", None),
+            ("25:99 x", None),
+            ("amanhã", None),
+            ("ligar", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_reminder(text, now), want.map(|(d, t)| (at(d), t.to_string())), "{text}");
+        }
+    }
+
     /// Real egui frames with synthetic keys: typing filters, arrows move, Enter picks, Esc closes.
     #[test]
     fn keyboard_drives_the_box() {
@@ -372,6 +478,12 @@ mod tests {
         assert_eq!(matches("steam", &l)[0].1, Action::Launch(0));
         assert_eq!(matches("timer 5", &l)[0].1, Action::Timer(Duration::from_secs(300)));
         assert_eq!(matches("tarefa Comprar pão", &l)[0].1, Action::AddTask("Comprar pão".into()));
+        assert_eq!(
+            matches("gasto 25,5 Pão", &l)[0],
+            ("Lançar gasto de R$ 25,50 Pão".into(), Action::Spend(2550, "Pão".into()))
+        );
+        assert_eq!(matches("qr https://A.com", &l)[0].1, Action::Qr("https://A.com".into()));
+        assert_eq!(matches("nota Ligar às 15h", &l)[0].1, Action::Note("Ligar às 15h".into()));
         assert_eq!(matches("7*6", &l)[0].1, Action::Copy("42".into()));
         assert_eq!(matches("10 km em cm", &l)[0].1, Action::Copy("1000000".into()));
         assert_eq!(matches("Senha 20", &l)[0].1, Action::Password(20));

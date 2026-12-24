@@ -131,13 +131,13 @@ impl MediaState {
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 for a in &snap.apps {
                     ui.horizontal(|ui| {
-                        let name = RichText::new(&a.name).color(if a.muted { p.muted } else { p.text });
+                        let name = RichText::new(&a.label).color(if a.muted { p.muted } else { p.text });
                         ui.allocate_ui_with_layout(
                             vec2(150.0, 22.0),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.set_min_width(150.0);
-                                ui.add(egui::Label::new(name).truncate());
+                                ui.add(egui::Label::new(name).truncate()).on_hover_text(&a.name);
                             },
                         );
                         let held = self.app_drag.as_ref().filter(|d| d.0 == a.name).map(|d| d.1);

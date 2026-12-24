@@ -145,7 +145,7 @@ fn parse(xml: &str) -> Result<(String, Vec<Item>), String> {
     Ok((text(head, "title"), items))
 }
 
-fn ago(ts: i64, now: i64) -> String {
+pub fn ago(ts: i64, now: i64) -> String {
     let m = (now - ts).max(0) / 60;
     match m {
         _ if ts == 0 => String::new(),
@@ -285,7 +285,6 @@ impl NewsState {
         self.update(&ctx);
         let (mut toggle, mut remove) = (None, None);
         theme::titled_card(ui, &p, "Fontes", |ui| {
-            ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 for (i, f) in self.data.feeds.iter().enumerate() {
                     let r = ui.selectable_label(f.on, f.label()).on_hover_text(&f.url);
@@ -341,7 +340,6 @@ impl NewsState {
         let q = self.search.trim().to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             theme::titled_card(ui, &p, "Últimas notícias", |ui| {
-                ui.set_min_width(ui.available_width());
                 let now = cx.now.timestamp();
                 let mut n = 0;
                 for (src, i) in self.list.iter().filter(|(_, i)| q.is_empty() || i.title.to_lowercase().contains(&q)) {

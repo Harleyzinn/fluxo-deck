@@ -5,8 +5,8 @@ use crate::store::{self, Settings};
 use crate::sysmon::{Sampler, SysSnapshot};
 use crate::tabs::media::MediaState;
 use crate::tabs::{
-    self, Cx, Tab, agenda::AgendaState, focus::FocusState, market::MarketState, neural::NeuralState, news::NewsState,
-    notes::NotesState, usage::UsageState, weather::WeatherState,
+    self, Cx, Tab, agenda::AgendaState, focus::FocusState, market::MarketState, money::MoneyState, neural::NeuralState,
+    news::NewsState, notes::NotesState, roblox::RobloxState, usage::UsageState, weather::WeatherState,
 };
 use crate::theme::{self, Palette};
 use eframe::egui::{
@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SETTINGS_DEBOUNCE: Duration = Duration::from_millis(600);
+/// Passed to the new copy so it waits for this one to close.
+pub const RESTART_ARG: &str = "--restart";
 const STATUS_TTL: Duration = Duration::from_secs(8);
 
 pub struct DeckApp {
@@ -35,6 +37,12 @@ pub struct DeckApp {
     market: MarketState,
     news: NewsState,
     usage: UsageState,
+    roblox: RobloxState,
+    money: MoneyState,
+    low: crate::sysmon::LowWatch,
+    system: tabs::system::SystemState,
+    /// a Roblox goal waiting for the banner to be free
+    goal: Option<String>,
     /// when to turn the PC off, and whether the last-minute warning was given
     shutdown: Option<(Instant, bool)>,
     command: crate::command::CommandBox,
@@ -49,7 +57,7 @@ pub struct DeckApp {
     status: Option<(String, Instant, bool)>,
     scale_draft: f32,
     fullscreen: bool,
-    data_dir: String,
+    backup: tabs::settings::BackupUi,
     updater: crate::update::Updater,
 }
 
@@ -98,7 +106,11 @@ impl DeckApp {
         warnings.extend(w);
         let (news, w) = NewsState::load(dir.join("news.json"));
         warnings.extend(w);
-        let (usage, w) = UsageState::load(dir.join("usage.json"));
+        let (usage, w) = UsageState::load(dir.join("usage.json"), cc.egui_ctx.clone());
+        warnings.extend(w);
+        let (roblox, w) = RobloxState::load(dir.join("roblox.json"));
+        warnings.extend(w);
+        let (money, w) = MoneyState::load(dir.join("money.json"));
         warnings.extend(w);
         let (focus, w) = FocusState::load(dir.join("focus.json"));
         warnings.extend(w);
@@ -111,7 +123,10 @@ impl DeckApp {
         theme::apply(&cc.egui_ctx, &settings);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sampler = Sampler::start(cc.egui_ctx.clone(), settings.refresh_ms);
-        let status = warnings.into_iter().next().map(|w| (w, Instant::now() + Duration::from_secs(20), true));
+        let status = warnings.into_iter().next().map(|w| {
+            let bad = w != crate::backup::RESTORED;
+            (w, Instant::now() + Duration::from_secs(20), bad)
+        });
         let status = if crate::update::post_update_flag() {
             Some((format!("Atualizado para v{}", crate::update::VERSION), Instant::now() + STATUS_TTL, false))
         } else {
@@ -128,6 +143,11 @@ impl DeckApp {
             market,
             news,
             usage,
+            roblox,
+            money,
+            low: Default::default(),
+            system: Default::default(),
+            goal: None,
             shutdown: None,
             command: Default::default(),
             clock: None,
@@ -144,7 +164,7 @@ impl DeckApp {
             status,
             scale_draft: settings.ui_scale,
             fullscreen: settings.monitor.is_some(),
-            data_dir: dir.display().to_string(),
+            backup: tabs::settings::BackupUi { data_dir: dir.display().to_string(), ..Default::default() },
             updater: crate::update::Updater::new(cc.egui_ctx.clone()),
             settings,
         }
@@ -166,6 +186,28 @@ impl DeckApp {
                 self.say(format!("Falha ao salvar configurações: {e}"), true);
             }
         }
+    }
+
+    /// Everything still in memory goes to disk, so the backup is current.
+    fn save_all(&mut self) {
+        self.save_settings();
+        self.usage.flush();
+        for e in [self.notes.flush(true), self.agenda.flush(true), self.weather.flush()].into_iter().flatten() {
+            self.say(e, true);
+        }
+    }
+
+    /// Leave the backup ready and start a new copy, which swaps the files once this one has closed.
+    fn restore(&self, file: &std::path::Path) -> Result<(), String> {
+        let dir = store::data_dir();
+        crate::backup::stage(file, &dir)?;
+        std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg(RESTART_ARG).spawn())
+            .map(drop)
+            .map_err(|e| {
+                crate::backup::unstage(&dir);
+                format!("Não consegui reiniciar o Deck: {e}")
+            })
     }
 
     fn apply_window(&self, ctx: &egui::Context) {
@@ -426,6 +468,14 @@ impl DeckApp {
                 self.notes.add_task(&t);
                 self.say(format!("Tarefa adicionada: {t}"), false);
             }
+            Action::Note(t) => {
+                self.notes.add_note(&t);
+                self.say(format!("Anotado: {t}"), false);
+            }
+            Action::Remind(at, what) => {
+                self.say(format!("Lembrete para {}: {what}", at.format("%d/%m às %H:%M")), false);
+                self.agenda.add_reminder(at, what);
+            }
             Action::Timer(d) => {
                 self.focus.start_timer(d);
                 self.say(format!("Timer de {} iniciado", theme::fmt_clock(d.as_secs())), false);
@@ -456,6 +506,14 @@ impl DeckApp {
             Action::CancelShutdown => {
                 let msg = if self.shutdown.take().is_some() { "Desligamento cancelado" } else { "Nada agendado" };
                 self.say(msg, false);
+            }
+            Action::Spend(cents, what) => match self.money.spend(cents, what, chrono::Local::now().date_naive()) {
+                Ok(()) => self.say(format!("Gasto lançado: {}", tabs::money::brl(cents)), false),
+                Err(e) => self.say(e, true),
+            },
+            Action::Qr(text) => {
+                self.tools.open_qr(text);
+                return Some(Tab::Tools);
             }
             Action::LockPc => {
                 if !crate::win::lock_pc() {
@@ -501,7 +559,7 @@ impl DeckApp {
         if let Some(d) = self.focus.next_deadline(Instant::now()) {
             ctx.request_repaint_after(d + Duration::from_millis(20));
         }
-        if self.settings.break_every_min > 0 {
+        if self.settings.break_every_min > 0 || self.settings.notify_low {
             ctx.request_repaint_after(Duration::from_secs(30)); // also notices when the user leaves the PC
         }
         // next agenda reminder (capped at 30 min)
@@ -545,7 +603,22 @@ impl eframe::App for DeckApp {
         self.snap = self.sampler.latest();
 
         let rest = self.focus.break_due(Instant::now(), self.settings.break_every_min, crate::win::idle());
-        if self.focus.tick(Instant::now(), &self.settings) || rest {
+        let done = self.focus.tick(Instant::now(), &self.settings);
+        // left for the next frame when a timer needs the banner now
+        let mut limit = if done || rest { None } else { self.usage.take_alert() };
+        // waits for the banner to be free, so it never replaces another warning
+        if self.settings.notify_low && limit.is_none() && !done && !rest && self.focus.alert.is_none() {
+            limit = self.low.check(&self.snap, Instant::now());
+        }
+        self.goal = self.roblox.watch(ctx).or(self.goal.take());
+        if limit.is_none() && !done && !rest && self.focus.alert.is_none() {
+            limit = self.goal.take();
+        }
+        let passed = limit.is_some();
+        if passed {
+            self.focus.alert = limit;
+        }
+        if done || rest || passed {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
             if self.settings.notify_windows
                 && let Some(msg) = self.focus.alert.clone()
@@ -582,6 +655,10 @@ impl eframe::App for DeckApp {
         }
         if self.status.as_ref().is_some_and(|(_, until, _)| Instant::now() >= *until) {
             self.status = None;
+        }
+
+        if let Some(m) = self.money.tick(chrono::Local::now().date_naive()) {
+            self.say(m, false);
         }
 
         self.track_window(ctx);
@@ -629,7 +706,7 @@ impl eframe::App for DeckApp {
         }
         if let Some(i) = digit {
             self.clock = None;
-            goto = Some(Tab::from_index(i));
+            goto = Tab::menu(&self.settings).get(i).copied();
         }
 
         self.window_chrome(&ctx, ui);
@@ -657,9 +734,12 @@ impl eframe::App for DeckApp {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        for t in Tab::ALL {
+                        let tabs = Tab::menu(&self.settings);
+                        // rows get a little shorter before the list has to scroll
+                        let row = (nav_h / tabs.len() as f32 - 2.0).clamp(26.0, 32.0);
+                        for t in tabs {
                             let sel = self.tab == t;
-                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row), Sense::click());
                             let bg = if sel {
                                 pal.accent.gamma_multiply(0.22)
                             } else if resp.hovered() {
@@ -719,8 +799,18 @@ impl eframe::App for DeckApp {
                         ui.label(RichText::new(msg).small().color(if *err { pal.danger } else { pal.ok }));
                     }
                     None => {
-                        let n = self.notes.open_tasks().count();
-                        theme::caption(ui, &pal, format!("{n} tarefa(s) aberta(s) · {}", self.neural.summary()));
+                        let mut parts = vec![match self.notes.open_tasks().count() {
+                            0 => "nenhuma tarefa aberta".to_string(),
+                            1 => "1 tarefa aberta".to_string(),
+                            n => format!("{n} tarefas abertas"),
+                        }];
+                        parts.extend(
+                            self.usage.today(chrono::Local::now().date_naive()).map(|t| format!("uso do PC hoje: {t}")),
+                        );
+                        if self.tab == Tab::Neural {
+                            parts.push(self.neural.summary());
+                        }
+                        theme::caption(ui, &pal, parts.join(" · "));
                     }
                 });
             });
@@ -748,15 +838,17 @@ impl eframe::App for DeckApp {
                         market: &self.market,
                         news: &mut self.news,
                         usage: &self.usage,
+                        roblox: &mut self.roblox,
+                        money: &self.money,
                         agenda: &mut self.agenda,
-                        tools: &self.tools,
+                        tools: &mut self.tools,
                         periph: &periph,
                     };
                     if let Some(t) = tabs::home::show(ui, &cx, data) {
                         goto = Some(t);
                     }
                 }
-                Tab::System => tabs::system::show(ui, &cx),
+                Tab::System => tabs::system::show(ui, &cx, &mut self.system),
                 Tab::Neural => {
                     if let Some(cfg) = self.neural.show(ui, &cx) {
                         self.settings.nn = cfg;
@@ -783,6 +875,8 @@ impl eframe::App for DeckApp {
                 Tab::Market => self.market.show(ui, &cx),
                 Tab::News => self.news.show(ui, &cx),
                 Tab::Usage => self.usage.show(ui, &cx),
+                Tab::Roblox => self.roblox.show(ui, &cx),
+                Tab::Money => self.money.show(ui, &cx),
                 Tab::Disk => self.disk.show(ui, &cx),
                 Tab::Tools => self.tools.show(ui, &cx),
                 Tab::Settings => {
@@ -791,7 +885,7 @@ impl eframe::App for DeckApp {
                         &cx,
                         &mut self.settings,
                         &mut self.scale_draft,
-                        &self.data_dir,
+                        &mut self.backup,
                         &mut self.updater,
                         &mut self.autostart,
                     );
@@ -827,6 +921,20 @@ impl eframe::App for DeckApp {
         }
         if ch.refresh {
             self.sampler.set_interval(self.settings.refresh_ms);
+        }
+        if ch.backup {
+            self.save_all();
+            match crate::backup::create(&store::data_dir(), &crate::backup::folder(), "backup") {
+                Ok(_) => self.say("Backup feito", false),
+                Err(e) => self.say(e, true),
+            }
+            self.backup.found = None;
+        }
+        if let Some(file) = &ch.restore {
+            match self.restore(file) {
+                Ok(()) => quit = true,
+                Err(e) => self.say(e, true),
+            }
         }
         if ch.reset_window {
             self.settings.window_pos = None;

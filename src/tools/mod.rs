@@ -1,8 +1,9 @@
-//! Utility tools: launchers, clipboard history, latency monitor, speed test.
+//! Utility tools: launchers, clipboard history, latency monitor, speed test, QR codes.
 
 pub mod clipboard;
 pub mod launcher;
 pub mod ping;
+pub mod qr;
 pub mod speed;
 
 use serde::{Deserialize, Serialize};

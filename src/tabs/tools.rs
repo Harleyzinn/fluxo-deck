@@ -1,4 +1,4 @@
-//! "Ferramentas": launchers, clipboard history, latency monitor, speed test.
+//! "Ferramentas": launchers, clipboard history, latency monitor, speed test, QR codes.
 
 use super::Cx;
 use crate::store;
@@ -7,6 +7,7 @@ use crate::tools::ToolsCfg;
 use crate::tools::clipboard::{ClipWorker, Entry, Kind};
 use crate::tools::launcher::{self, Launcher, LauncherData};
 use crate::tools::ping::{self, PingWorker};
+use crate::tools::qr;
 use crate::tools::speed::{self, SpeedTest};
 use eframe::egui::{self, RichText, Ui, vec2};
 use std::collections::VecDeque;
@@ -18,6 +19,7 @@ enum Section {
     Clipboard,
     Ping,
     Speed,
+    Qr,
 }
 
 pub struct ToolsState {
@@ -34,6 +36,18 @@ pub struct ToolsState {
     ping: PingWorker,
     new_host: String,
     speed: SpeedTest,
+    qr: QrUi,
+}
+
+#[derive(Default)]
+struct QrUi {
+    text: String,
+    network: String,
+    password: String,
+    wifi: bool,
+    /// what the picture shows
+    drawn: String,
+    pic: Option<Result<egui::TextureHandle, String>>,
 }
 
 impl ToolsState {
@@ -63,6 +77,7 @@ impl ToolsState {
             ping,
             new_host: String::new(),
             speed,
+            qr: QrUi::default(),
         };
         (s, warns)
     }
@@ -78,6 +93,16 @@ impl ToolsState {
 
     pub fn launch(&self, i: usize) -> Result<(), String> {
         self.launchers.items.get(i).map_or(Ok(()), launcher::launch)
+    }
+
+    pub fn open_ping(&mut self) {
+        self.section = Section::Ping;
+    }
+
+    pub fn open_qr(&mut self, text: String) {
+        self.section = Section::Qr;
+        self.qr.wifi = false;
+        self.qr.text = text;
     }
 
     fn save_cfg(&mut self) {
@@ -100,6 +125,7 @@ impl ToolsState {
                 (Section::Clipboard, "Área de transferência"),
                 (Section::Ping, "Latência"),
                 (Section::Speed, "Velocidade"),
+                (Section::Qr, "QR code"),
             ] {
                 ui.selectable_value(&mut self.section, s, name);
             }
@@ -113,12 +139,13 @@ impl ToolsState {
             Section::Clipboard => self.clipboard_ui(ui, &p),
             Section::Ping => self.ping_ui(ui, &p),
             Section::Speed => self.speed_ui(ui, &p),
+            Section::Qr => self.qr.show(ui, &p),
         });
         // the ping worker also needs to know the section is on screen; clipboard repaints likewise
         match self.section {
             Section::Ping => self.ping.touch(),
             Section::Clipboard => self.clip.shared.seen.touch(),
-            Section::Launchers | Section::Speed => {}
+            Section::Launchers | Section::Speed | Section::Qr => {}
         }
     }
 
@@ -345,7 +372,6 @@ impl ToolsState {
     fn speed_ui(&mut self, ui: &mut Ui, p: &Palette) {
         let s = self.speed.snapshot();
         theme::titled_card(ui, p, "Velocidade da internet", |ui| {
-            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 if ui.add_enabled(s.phase.is_none(), egui::Button::new("Testar agora")).clicked() {
                     self.speed.start(ui.ctx().clone());
@@ -381,7 +407,6 @@ impl ToolsState {
         }
         ui.add_space(6.0);
         theme::titled_card(ui, p, "Testes anteriores", |ui| {
-            ui.set_min_width(ui.available_width());
             egui::Grid::new("speed_past").num_columns(4).spacing([32.0, 6.0]).show(ui, |ui| {
                 for h in ["Quando", "Download", "Upload", "Resposta"] {
                     theme::caption(ui, p, h);
@@ -428,6 +453,67 @@ impl ToolsState {
                 theme::sparkline(ui, &p, &to_plot(&s.samples), vec2(ui.available_width(), 24.0), p.ok, None);
             }
         });
+    }
+}
+
+impl QrUi {
+    fn show(&mut self, ui: &mut Ui, p: &Palette) {
+        theme::titled_card(ui, p, "QR code", |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.wifi, false, "Link ou texto");
+                ui.selectable_value(&mut self.wifi, true, "Wi-Fi");
+            });
+            if self.wifi {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.network).hint_text("Nome da rede").desired_width(200.0),
+                    );
+                    let hint = "Senha (vazio = rede aberta)";
+                    let pass = egui::TextEdit::singleline(&mut self.password).password(true);
+                    ui.add(pass.hint_text(hint).desired_width(220.0));
+                });
+            } else {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.text)
+                        .hint_text("Cole um link ou escreva um texto")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            theme::caption(
+                ui,
+                p,
+                "Aponte a câmera do celular para o código. Feito no seu PC; nada é enviado nem salvo.",
+            );
+        });
+        let content = match self.wifi {
+            true if self.network.trim().is_empty() => String::new(),
+            true => qr::wifi(self.network.trim(), &self.password),
+            false => self.text.trim().to_string(),
+        };
+        if content.is_empty() {
+            self.pic = None;
+            self.drawn.clear();
+            return;
+        }
+        if self.drawn != content {
+            let img = qr::image(&content);
+            self.pic = Some(img.map(|i| ui.ctx().load_texture("qr", i, egui::TextureOptions::NEAREST)));
+            self.drawn = content;
+        }
+        ui.add_space(8.0);
+        match &self.pic {
+            Some(Ok(t)) => {
+                // whole pixels per module keep the edges sharp
+                let room = ui.available_width().min(ui.clip_rect().bottom() - ui.cursor().top()).clamp(160.0, 420.0);
+                let side = t.resolution()[0] as f32;
+                ui.image((t.id(), egui::Vec2::splat(side * (room / side).floor().max(1.0))));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).color(p.danger));
+            }
+            None => {}
+        }
     }
 }
 

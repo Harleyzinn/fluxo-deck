@@ -2,6 +2,7 @@
 //! The thread blocks on a command channel: ~1 Hz poll while a consumer is visible, fully blocked otherwise.
 
 use eframe::egui;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -17,12 +18,13 @@ use windows::Win32::Media::Audio::{
     AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
     ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
 };
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::core::{Interface, PWSTR};
+use windows::core::{HSTRING, Interface, PWSTR};
 
 const MAX_THUMB_BYTES: u32 = 8 << 20;
 const FILETIME_UNIX_SECS: u64 = 11_644_473_600; // 1601 -> 1970
@@ -68,6 +70,7 @@ pub struct Thumb {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppVolume {
     pub name: String,
+    pub label: String,
     pub vol: f32,
     pub muted: bool,
 }
@@ -165,8 +168,16 @@ fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
     unsafe { device()?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }
 }
 
-/// Program name of a process, without path and extension.
-pub fn process_name(pid: u32) -> Option<String> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    /// exe name without path and extension: identifies the program
+    pub name: String,
+    /// what people call it
+    pub label: String,
+}
+
+pub fn program(pid: u32) -> Option<Program> {
+    static LABELS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
     let mut buf = [0u16; 1024];
     let mut n = buf.len() as u32;
     // SAFETY: the handle is closed once; the buffer length is passed in and the written length comes back.
@@ -177,11 +188,64 @@ pub fn process_name(pid: u32) -> Option<String> {
         r.ok()?;
     }
     let path = String::from_utf16_lossy(&buf[..n as usize]);
-    std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned())
+    let name = std::path::Path::new(&path).file_stem()?.to_string_lossy().into_owned();
+    let mut labels = LABELS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // read from the file only once per program
+    let label = labels.entry(path).or_insert_with_key(|path| {
+        let (product, description) = version_names(path).unwrap_or_default();
+        pick_label(&name, &product, &description)
+    });
+    Some(Program { label: label.clone(), name })
 }
 
+/// "Roblox" beats "RobloxPlayerBeta". Microsoft uses one product name for many programs, so there the
+/// description is the useful one.
+fn pick_label(name: &str, product: &str, description: &str) -> String {
+    if name.eq_ignore_ascii_case("explorer") {
+        return "Explorador de Arquivos".into();
+    }
+    let order = if product.contains("Microsoft") { [description, ""] } else { [product, description] };
+    let good = order.into_iter().map(str::trim).find(|s| (2..=40).contains(&s.chars().count()));
+    good.map(String::from).unwrap_or_else(|| {
+        let mut c = name.chars();
+        c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+    })
+}
+
+/// (ProductName, FileDescription) of an exe, in its first language.
+fn version_names(path: &str) -> Option<(String, String)> {
+    let file = HSTRING::from(path);
+    // SAFETY: the buffer has the size Windows asked for and outlives the pointers into it, which are
+    // read with the lengths returned for them.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&file, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&file, None, size, data.as_mut_ptr().cast()).ok()?;
+        let query = |key: &str| {
+            let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+            VerQueryValueW(data.as_ptr().cast(), &HSTRING::from(key), &mut ptr, &mut len)
+                .as_bool()
+                .then_some((ptr.cast::<u16>().cast_const(), len as usize))
+                .filter(|(p, n)| !p.is_null() && *n > 0)
+        };
+        // length in bytes here: one (language, code page) pair is 4
+        let (lang, _) = query(r"\VarFileInfo\Translation").filter(|(_, n)| *n >= 4)?;
+        let table = format!("{:04x}{:04x}", lang.read_unaligned(), lang.add(1).read_unaligned());
+        // length in characters here
+        let text = |field: &str| {
+            query(&format!(r"\StringFileInfo\{table}\{field}")).map_or(String::new(), |(p, n)| {
+                let s: Vec<u16> = (0..n).map(|i| p.add(i).read_unaligned()).take_while(|c| *c != 0).collect();
+                String::from_utf16_lossy(&s)
+            })
+        };
+        Some((text("ProductName"), text("FileDescription")))
+    }
+}
 /// Live audio sessions of the default output as (program, volume control).
-fn sessions() -> windows::core::Result<Vec<(String, ISimpleAudioVolume)>> {
+fn sessions() -> windows::core::Result<Vec<(Program, ISimpleAudioVolume)>> {
     let mut out = Vec::new();
     // SAFETY: valid COM interfaces on an initialised thread.
     unsafe {
@@ -194,13 +258,13 @@ fn sessions() -> windows::core::Result<Vec<(String, ISimpleAudioVolume)>> {
             let (Ok(info), Ok(vol)) = (s.cast::<IAudioSessionControl2>(), s.cast::<ISimpleAudioVolume>()) else {
                 continue;
             };
-            let name = if info.IsSystemSoundsSession() == S_OK {
-                Some("Sons do sistema".to_string())
+            let app = if info.IsSystemSoundsSession() == S_OK {
+                Some(Program { name: "Sons do sistema".into(), label: "Sons do sistema".into() })
             } else {
-                info.GetProcessId().ok().and_then(process_name)
+                info.GetProcessId().ok().and_then(program)
             };
-            if let Some(name) = name {
-                out.push((name, vol));
+            if let Some(app) = app {
+                out.push((app, vol));
             }
         }
     }
@@ -208,9 +272,10 @@ fn sessions() -> windows::core::Result<Vec<(String, ISimpleAudioVolume)>> {
 }
 
 fn read_apps() -> Vec<AppVolume> {
-    let raw = sessions().unwrap_or_default().into_iter().filter_map(|(name, v)| {
+    let raw = sessions().unwrap_or_default().into_iter().filter_map(|(app, v)| {
+        let Program { name, label } = app;
         // SAFETY: valid interface.
-        unsafe { Some(AppVolume { name, vol: v.GetMasterVolume().ok()?, muted: v.GetMute().ok()?.as_bool() }) }
+        unsafe { Some(AppVolume { name, label, vol: v.GetMasterVolume().ok()?, muted: v.GetMute().ok()?.as_bool() }) }
     });
     group_apps(raw)
 }
@@ -227,12 +292,12 @@ fn group_apps(raw: impl Iterator<Item = AppVolume>) -> Vec<AppVolume> {
             None => out.push(a),
         }
     }
-    out.sort_by_key(|a| a.name.to_lowercase());
+    out.sort_by_key(|a| a.label.to_lowercase());
     out
 }
 
 fn for_app(app: &str, f: impl Fn(&ISimpleAudioVolume) -> windows::core::Result<()>) -> windows::core::Result<()> {
-    sessions()?.iter().filter(|(n, _)| n == app).try_for_each(|(_, v)| f(v))
+    sessions()?.iter().filter(|(n, _)| n.name == app).try_for_each(|(_, v)| f(v))
 }
 
 fn read_volume() -> Option<(f32, bool)> {
@@ -389,8 +454,22 @@ mod tests {
     }
 
     #[test]
+    fn program_labels() {
+        assert_eq!(pick_label("RobloxPlayerBeta", "Roblox", "Roblox Game Client"), "Roblox");
+        assert_eq!(pick_label("WINWORD", "Microsoft Office", "Microsoft Word"), "Microsoft Word");
+        assert_eq!(pick_label("jogo", " ", ""), "Jogo");
+        assert_eq!(pick_label("x1", &"a".repeat(80), "Jogo X"), "Jogo X");
+        let me = program(std::process::id()).expect("own process");
+        assert!(me.name.starts_with("fluxo_deck") && !me.label.is_empty(), "{me:?}");
+        let root = std::env::var("SystemRoot").expect("windows");
+        let (product, description) = version_names(&format!(r"{root}\System32\cmd.exe")).expect("version");
+        assert!(product.contains("Microsoft") && !description.is_empty());
+        assert_eq!(version_names(r"C:\nao\existe.exe"), None);
+    }
+
+    #[test]
     fn mixer_groups_sessions_by_program() {
-        let a = |name: &str, vol, muted| AppVolume { name: name.into(), vol, muted };
+        let a = |name: &str, vol, muted| AppVolume { name: name.into(), label: name.into(), vol, muted };
         let got = group_apps([a("Spotify", 0.5, true), a("chrome", 0.2, true), a("chrome", 0.8, false)].into_iter());
         assert_eq!(got, [a("chrome", 0.8, false), a("Spotify", 0.5, true)]);
     }

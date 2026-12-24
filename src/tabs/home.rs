@@ -5,9 +5,11 @@ use super::agenda::AgendaState;
 use super::focus::FocusState;
 use super::market::MarketState;
 use super::media::MediaState;
+use super::money::MoneyState;
 use super::neural::NeuralState;
 use super::news::NewsState;
 use super::notes::NotesState;
+use super::roblox::RobloxState;
 use super::tools::ToolsState;
 use super::usage::UsageState;
 use super::weather::WeatherState;
@@ -19,7 +21,7 @@ use eframe::egui::{self, RichText, Sense, Ui, vec2};
 use std::time::Instant;
 
 /// (key saved in settings, label). Order = order on screen, left to right.
-pub const CARDS: [(&str, &str); 19] = [
+pub const CARDS: [(&str, &str); 21] = [
     ("clock", "Relógio"),
     ("cpu", "CPU"),
     ("ram", "RAM"),
@@ -39,6 +41,8 @@ pub const CARDS: [(&str, &str); 19] = [
     ("habits", "Hábitos"),
     ("neural", "Neural"),
     ("power", "Baterias"),
+    ("roblox", "Roblox"),
+    ("money", "Gastos"),
 ];
 
 /// Everything Home needs from the other tabs (cards live next to their modules).
@@ -53,16 +57,19 @@ pub struct HomeData<'a> {
     pub market: &'a MarketState,
     pub news: &'a mut NewsState,
     pub usage: &'a UsageState,
+    pub roblox: &'a mut RobloxState,
+    pub money: &'a MoneyState,
     pub agenda: &'a mut AgendaState,
-    pub tools: &'a ToolsState,
+    pub tools: &'a mut ToolsState,
     pub periph: &'a crate::periph::Snap,
 }
 
 /// Returns the tab to open when a card asks for it.
 pub fn show(ui: &mut Ui, cx: &Cx, mut d: HomeData<'_>) -> Option<Tab> {
     let mut open = None;
-    let shown: Vec<&str> =
+    let mut shown: Vec<&str> =
         CARDS.iter().map(|c| c.0).filter(|k| !d.settings.home_hidden.iter().any(|h| h == k)).collect();
+    crate::store::arrange(&mut shown, &d.settings.home_order, |k| k.to_string());
     if shown.contains(&"neural") {
         d.neural.refresh_texture(ui.ctx());
     }
@@ -76,14 +83,54 @@ pub fn show(ui: &mut Ui, cx: &Cx, mut d: HomeData<'_>) -> Option<Tab> {
         ui.columns(n, |cols| {
             for (i, key) in shown.iter().enumerate() {
                 let ui = &mut cols[i % n];
+                let title = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
                 if let Some(t) = card(ui, cx, key, &mut d) {
                     open = Some(t);
+                }
+                if title_clicked(ui, cx, title, key) {
+                    open = Some(tab_of(key));
+                    if *key == "ping" {
+                        d.tools.open_ping();
+                    }
                 }
                 ui.add_space(2.0);
             }
         });
     });
     open
+}
+
+/// The title strip of a card has no widgets of its own, so it opens the tab. Call after drawing the card.
+fn title_clicked(ui: &mut Ui, cx: &Cx, strip: egui::Rect, key: &str) -> bool {
+    let r = ui.interact(strip, ui.scope_id().with(key), Sense::click());
+    if r.hovered() {
+        let font = egui::FontId::proportional(11.5);
+        let at = strip.right_top() + vec2(-14.0, 14.0);
+        ui.painter().text(at, egui::Align2::RIGHT_TOP, "abrir", font, cx.pal.text);
+    }
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn tab_of(key: &str) -> Tab {
+    match key {
+        "cpu" | "ram" | "net" => Tab::System,
+        "clock" | "timer" => Tab::Focus,
+        "tasks" => Tab::Notes,
+        "weather" => Tab::Weather,
+        "market" => Tab::Market,
+        "events" | "countdown" | "habits" => Tab::Agenda,
+        "news" => Tab::News,
+        "usage" => Tab::Usage,
+        "media" => Tab::Media,
+        "gpu" => Tab::Hardware,
+        "disk" => Tab::Disk,
+        "ping" => Tab::Tools,
+        "neural" => Tab::Neural,
+        "power" => Tab::Peripherals,
+        "roblox" => Tab::Roblox,
+        "money" => Tab::Money,
+        _ => Tab::Home,
+    }
 }
 
 fn card(ui: &mut Ui, cx: &Cx, key: &str, d: &mut HomeData<'_>) -> Option<Tab> {
@@ -162,6 +209,8 @@ fn card(ui: &mut Ui, cx: &Cx, key: &str, d: &mut HomeData<'_>) -> Option<Tab> {
         "events" => d.agenda.next_events_card(ui, &p, cx.now),
         "news" => d.news.home_card(ui, cx),
         "usage" => d.usage.home_card(ui, cx),
+        "roblox" => d.roblox.home_card(ui, cx),
+        "money" => d.money.home_card(ui, cx),
         "countdown" => d.agenda.countdown_card(ui, &p, cx.now.date_naive()),
         "habits" => d.agenda.habits_card(ui, &p, cx.now.date_naive()),
         "power" => {
@@ -172,4 +221,33 @@ fn card(ui: &mut Ui, cx: &Cx, key: &str, d: &mut HomeData<'_>) -> Option<Tab> {
         _ => {}
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_title_opens_the_tab() {
+        let (cx, mut scr) = (crate::uitest::cx(), crate::uitest::Screen::new());
+        let (mut opened, mut pressed) = (0, 0);
+        let mut show = |ui: &mut Ui| {
+            let strip = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
+            theme::titled_card(ui, &cx.pal, "Teste", |ui| pressed += u32::from(ui.button("Dentro").clicked()));
+            opened += u32::from(title_clicked(ui, &cx, strip, "x"));
+        };
+        scr.frame(vec![], &mut show);
+        scr.frame(vec![], &mut show);
+        scr.click("TESTE", &mut show);
+        assert!(scr.has("abrir"));
+        scr.click("Dentro", &mut show);
+        assert_eq!((opened, pressed), (1, 1));
+    }
+
+    #[test]
+    fn every_card_opens_a_tab() {
+        for (key, _) in CARDS {
+            assert_ne!(tab_of(key), Tab::Home, "{key}");
+        }
+    }
 }

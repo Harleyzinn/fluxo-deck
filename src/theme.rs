@@ -223,7 +223,14 @@ pub fn card<R>(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(10)
         .inner_margin(Margin::same(14))
-        .show(ui, add)
+        .show(ui, |ui| {
+            // stacked cards share the same width, whatever is inside
+            let w = ui.available_width();
+            if ui.layout().main_dir().is_vertical() && w.is_finite() {
+                ui.set_min_width(w);
+            }
+            add(ui)
+        })
         .inner
 }
 
@@ -254,6 +261,25 @@ pub fn hbar(ui: &mut Ui, p: &Palette, frac: f32, color: Color32, height: f32) {
     if f > 0.0 {
         let fill = Rect::from_min_size(rect.min, vec2((rect.width() * f).max(height), height));
         ui.painter().rect_filled(fill, r, color);
+    }
+}
+
+/// Column chart; each bar has its name below and its value on top, and the last one stands out.
+pub fn bars(ui: &mut Ui, p: &Palette, items: &[(String, f32, String)]) {
+    let max = items.iter().map(|x| x.1).fold(0.0, f32::max).max(1e-6);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 130.0), Sense::hover());
+    let w = rect.width() / items.len().max(1) as f32;
+    for (i, (name, value, text)) in items.iter().enumerate() {
+        let x = rect.left() + w * (i as f32 + 0.5);
+        let (top, base) = (rect.top() + 18.0, rect.bottom() - 18.0);
+        let y = base - (base - top) * value / max;
+        let half = (w * 0.3).min(34.0);
+        let bar = Rect::from_min_max(Pos2::new(x - half, y), Pos2::new(x + half, base));
+        let col = if i + 1 == items.len() { p.accent } else { p.accent.gamma_multiply(0.5) };
+        ui.painter().rect_filled(bar, 3, col);
+        let font = egui::FontId::proportional(11.5);
+        ui.painter().text(Pos2::new(x, y - 2.0), egui::Align2::CENTER_BOTTOM, text, font.clone(), p.text);
+        ui.painter().text(Pos2::new(x, rect.bottom()), egui::Align2::CENTER_BOTTOM, name, font, p.muted);
     }
 }
 
@@ -289,6 +315,18 @@ pub fn sparkline(ui: &mut Ui, p: &Palette, data: &VecDeque<f32>, size: Vec2, col
     }
     painter.add(Shape::mesh(mesh));
     painter.add(Shape::line(pts, Stroke::new(1.6, color)));
+}
+
+/// "1234567" -> "1.234.567"
+pub fn thousands(digits: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub fn fmt_bytes(b: u64) -> String {
@@ -355,6 +393,8 @@ pub enum Icon {
     Trend,
     News,
     Hourglass,
+    Blocks,
+    Coin,
 }
 
 /// Draw `icon` centred on `c`, fitting a square of half-size `r`.
@@ -462,6 +502,19 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
                 line(pt(-0.7, y), pt(0.7, y));
                 p.add(Shape::line(vec![pt(-0.5, y), pt(0.0, 0.0), pt(0.5, y)], s));
             }
+        }
+        Icon::Blocks => {
+            p.rect_stroke(rect(-0.4, -0.95, 0.4, -0.1), 0, s, egui::StrokeKind::Inside);
+            p.rect_stroke(rect(-0.95, 0.05, -0.1, 0.9), 0, s, egui::StrokeKind::Inside);
+            p.rect_stroke(rect(0.1, 0.05, 0.95, 0.9), 0, s, egui::StrokeKind::Inside);
+        }
+        Icon::Coin => {
+            p.circle_stroke(c, r * 0.95, s);
+            line(pt(0.0, -0.7), pt(0.0, 0.7));
+            p.add(Shape::line(
+                vec![pt(0.38, -0.4), pt(-0.35, -0.4), pt(-0.35, 0.0), pt(0.35, 0.0), pt(0.35, 0.4), pt(-0.38, 0.4)],
+                s,
+            ));
         }
         Icon::Mouse => {
             p.rect_stroke(rect(-0.5, -0.95, 0.5, 0.95), 5, s, egui::StrokeKind::Inside);

@@ -88,7 +88,7 @@ fn from_celsius(v: f64, unit: f64) -> f64 {
 }
 
 /// Brazilian or plain number: "1.500,5", "1.500" (thousands), "2,5", "2.5".
-fn number(s: &str) -> Option<f64> {
+pub fn number(s: &str) -> Option<f64> {
     let groups = |s: &str| {
         let mut parts = s.trim_start_matches('-').split('.');
         let first = parts.next().unwrap_or("");

@@ -2,6 +2,7 @@
 
 mod agenda;
 mod app;
+mod backup;
 mod command;
 mod convert;
 mod disk;
@@ -14,6 +15,8 @@ mod sysmon;
 mod tabs;
 mod theme;
 mod tools;
+#[cfg(test)]
+mod uitest;
 mod update;
 mod weather;
 mod win;
@@ -41,15 +44,19 @@ fn desktop() -> Option<([f32; 4], usize)> {
 
 fn main() -> eframe::Result {
     install_panic_hook();
-    let wait = std::time::Duration::from_secs(if update::post_update_flag() { 10 } else { 0 });
+    let wait = std::time::Duration::from_secs(
+        if update::post_update_flag() || std::env::args().any(|a| a == app::RESTART_ARG) { 10 } else { 0 },
+    );
     if !win::claim_single_instance(wait) {
         return Ok(());
     }
     let dir = store::data_dir();
+    let restored = backup::apply_pending(&dir, &backup::folder());
     let loaded = store::load_or_default::<store::Settings>(&dir.join("settings.json"));
     let mut settings = loaded.value;
     settings.sanitize();
-    let warnings: Vec<String> = loaded.warning.into_iter().collect();
+    let restored = restored.map(|r| r.map_or_else(|e| e, |()| backup::RESTORED.into()));
+    let warnings: Vec<String> = restored.into_iter().chain(loaded.warning).collect();
 
     if let Some((area, monitors)) = desktop() {
         let size = settings.window_size.unwrap_or([1280.0, 760.0]);

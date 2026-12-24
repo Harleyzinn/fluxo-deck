@@ -15,13 +15,27 @@ pub struct NotesState {
     path: PathBuf,
     dirty_since: Option<Instant>,
     new_task: String,
+    /// last tasks deleted and where they were
+    removed: Vec<(usize, Task)>,
+    /// task being rewritten and its new text
+    editing: Option<(usize, String)>,
 }
 
 impl NotesState {
     /// Returns the state plus an optional warning (e.g. corrupt file moved to .bak).
     pub fn load(path: PathBuf) -> (Self, Option<String>) {
         let loaded = store::load_or_default::<NotesData>(&path);
-        (Self { data: loaded.value, path, dirty_since: None, new_task: String::new() }, loaded.warning)
+        (
+            Self {
+                data: loaded.value,
+                path,
+                dirty_since: None,
+                new_task: String::new(),
+                removed: vec![],
+                editing: None,
+            },
+            loaded.warning,
+        )
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -34,6 +48,34 @@ impl NotesState {
 
     pub fn add_task(&mut self, text: &str) {
         self.data.tasks.push(Task { text: text.to_string(), done: false });
+        self.touch();
+    }
+
+    /// Adds a line at the end of the notes.
+    pub fn add_note(&mut self, text: &str) {
+        if !self.data.notes.is_empty() && !self.data.notes.ends_with('\n') {
+            self.data.notes.push('\n');
+        }
+        self.data.notes.push_str(text);
+        self.touch();
+    }
+
+    fn remove(&mut self, gone: impl Fn(usize, &Task) -> bool) {
+        let old = std::mem::take(&mut self.data.tasks).into_iter().enumerate();
+        let (removed, kept): (Vec<_>, Vec<_>) = old.partition(|(i, t)| gone(*i, t));
+        self.data.tasks = kept.into_iter().map(|t| t.1).collect();
+        self.editing = None; // positions moved
+        if !removed.is_empty() {
+            self.removed = removed;
+            self.touch();
+        }
+    }
+
+    fn undo(&mut self) {
+        self.editing = None;
+        for (i, t) in std::mem::take(&mut self.removed) {
+            self.data.tasks.insert(i.min(self.data.tasks.len()), t);
+        }
         self.touch();
     }
 
@@ -62,16 +104,14 @@ impl NotesState {
 
     pub fn show(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
-        let h = ui.available_height();
         ui.columns(2, |cols| {
             let ui = &mut cols[0];
             theme::titled_card(ui, &p, "Tarefas", |ui| {
-                ui.set_min_height(h - 60.0);
                 ui.horizontal(|ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.new_task)
                             .hint_text("Nova tarefa…")
-                            .desired_width(ui.available_width() - 70.0),
+                            .desired_width(ui.available_width() - 110.0),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if (ui.button("Adicionar").clicked() || enter) && !self.new_task.trim().is_empty() {
@@ -79,6 +119,15 @@ impl NotesState {
                         self.new_task.clear();
                         self.touch();
                         r.request_focus();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.small_button("Limpar concluídas").clicked() {
+                        self.remove(|_, t| t.done);
+                    }
+                    let n = self.removed.len();
+                    if n > 0 && ui.small_button("Desfazer").on_hover_text(format!("Trazer de volta: {n}")).clicked() {
+                        self.undo();
                     }
                 });
                 ui.add_space(6.0);
@@ -90,11 +139,30 @@ impl NotesState {
                     for (i, t) in self.data.tasks.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut t.done, "").changed();
+                            if let Some((_, text)) = self.editing.as_mut().filter(|e| e.0 == i) {
+                                let w = ui.available_width() - 90.0;
+                                let r = ui.add(egui::TextEdit::singleline(text).desired_width(w));
+                                if r.lost_focus() {
+                                    let keep =
+                                        !ui.input(|i| i.key_pressed(egui::Key::Escape)) && !text.trim().is_empty();
+                                    if keep && text.trim() != t.text {
+                                        t.text = text.trim().to_string();
+                                        changed = true;
+                                    }
+                                    self.editing = None;
+                                } else {
+                                    r.request_focus();
+                                }
+                                return;
+                            }
                             let mut txt = RichText::new(&t.text);
                             if t.done {
                                 txt = txt.strikethrough().color(p.muted);
                             }
-                            ui.label(txt);
+                            let r = ui.add(egui::Label::new(txt).selectable(false).sense(egui::Sense::click()));
+                            if r.on_hover_text("Clique para alterar").clicked() {
+                                self.editing = Some((i, t.text.clone()));
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if theme::icon_button(ui, &p, theme::Icon::Trash, true).clicked() {
                                     remove = Some(i);
@@ -113,26 +181,22 @@ impl NotesState {
                     }
                 });
                 if let Some(i) = remove {
-                    self.data.tasks.remove(i);
-                    changed = true;
+                    self.remove(|k, _| k == i);
                 }
                 if let Some((a, b)) = swap {
                     self.data.tasks.swap(a, b);
+                    self.editing = None;
                     changed = true;
                 }
                 if changed {
                     self.touch();
                 }
             });
-            if ui.small_button("Limpar concluídas").clicked() {
-                self.data.tasks.retain(|t| !t.done);
-                self.touch();
-            }
 
             let ui = &mut cols[1];
             theme::titled_card(ui, &p, "Notas", |ui| {
                 let r = ui.add_sized(
-                    [ui.available_width(), h - 70.0],
+                    ui.available_size(),
                     egui::TextEdit::multiline(&mut self.data.notes).hint_text("Escreva livremente…"),
                 );
                 if r.changed() {
@@ -147,5 +211,49 @@ impl NotesState {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_brings_tasks_back_in_place() {
+        let (mut s, _) = NotesState::load(std::env::temp_dir().join("deck-notes-does-not-exist.json"));
+        s.data.tasks = ["a", "b", "c", "d"].map(|t| Task { text: t.into(), done: "bd".contains(t) }).to_vec();
+        let all = s.data.tasks.clone();
+        s.remove(|_, t| t.done);
+        assert_eq!(s.data.tasks.len(), 2);
+        s.remove(|_, t| t.done); // nothing left to clear: the undo stays
+        s.undo();
+        assert_eq!(s.data.tasks, all);
+        s.remove(|i, _| i == 0);
+        s.undo();
+        assert_eq!(s.data.tasks, all);
+    }
+
+    #[test]
+    fn edit_a_task_with_clicks() {
+        let (mut s, _) = NotesState::load(std::env::temp_dir().join("deck-notes-does-not-exist.json"));
+        s.add_task("comprar pao");
+        s.add_note("um");
+        s.add_note("dois");
+        assert_eq!(s.data.notes, "um\ndois");
+        let (cx, mut scr) = (crate::uitest::cx(), crate::uitest::Screen::new());
+        for _ in 0..2 {
+            scr.frame(vec![], |ui| s.show(ui, &cx));
+        }
+        scr.click("comprar pao", |ui| s.show(ui, &cx));
+        assert!(s.editing.is_some());
+        scr.write(" doce", |ui| s.show(ui, &cx));
+        scr.enter(|ui| s.show(ui, &cx));
+        assert!(s.editing.is_none());
+        assert!(s.data.tasks[0].text.contains("doce") && s.data.tasks[0].text.len() == 16, "{}", s.data.tasks[0].text);
+        // an empty text keeps the old one
+        s.editing = Some((0, " ".into()));
+        scr.frame(vec![], |ui| s.show(ui, &cx));
+        scr.enter(|ui| s.show(ui, &cx));
+        assert_eq!((s.data.tasks[0].text.len(), s.editing.is_none()), (16, true));
     }
 }

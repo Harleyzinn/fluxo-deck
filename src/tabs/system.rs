@@ -5,7 +5,50 @@ use crate::sysmon::{ProcInfo, pct};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, RichText, Ui, vec2};
 
-pub fn show(ui: &mut Ui, cx: &Cx) {
+/// Program the user wants to close, waiting for confirmation.
+#[derive(Default)]
+pub struct SystemState {
+    asking: Option<(u32, String)>,
+    msg: Option<Result<String, String>>,
+}
+
+impl SystemState {
+    fn close_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        if let Some((pid, name)) = self.asking.clone() {
+            let mut force = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("Fechar {name}?")).strong());
+                if ui.button("Fechar").on_hover_text("O programa ainda pode pedir para salvar").clicked() {
+                    force = Some(false);
+                }
+                let text = RichText::new("Forçar").color(p.danger);
+                if ui.button(text).on_hover_text("Encerra na hora; o que não foi salvo se perde").clicked() {
+                    force = Some(true);
+                }
+                if ui.button("Cancelar").clicked() {
+                    self.asking = None;
+                }
+            });
+            if let Some(force) = force {
+                let done = if force { format!("{name} encerrado") } else { format!("Pedi para {name} fechar") };
+                self.msg = Some(crate::win::close_program(pid, &name, force).map(|()| done));
+                // "no window" suggests forcing, so the buttons stay
+                if self.msg.as_ref().is_some_and(Result::is_ok) || force {
+                    self.asking = None;
+                }
+            }
+        }
+        match &self.msg {
+            Some(Ok(m)) => theme::caption(ui, p, m),
+            Some(Err(m)) => {
+                ui.label(RichText::new(m).small().color(p.danger));
+            }
+            None => {}
+        }
+    }
+}
+
+pub fn show(ui: &mut Ui, cx: &Cx, st: &mut SystemState) {
     let p = cx.pal;
     let s = &cx.sys;
     if let Some(e) = &s.error {
@@ -20,6 +63,8 @@ pub fn show(ui: &mut Ui, cx: &Cx) {
         });
         return;
     }
+    // above the scroll area, so the question is always in sight
+    st.close_ui(ui, &p);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.columns(2, |cols| {
             // ---------------------------------------------------------------- left
@@ -117,9 +162,13 @@ pub fn show(ui: &mut Ui, cx: &Cx) {
                 }
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, &p, "Top processos · CPU", |ui| proc_table(ui, &p, "p_cpu", &s.top_cpu, true));
+            theme::titled_card(ui, &p, "Top processos · CPU", |ui| {
+                proc_table(ui, &p, "p_cpu", &s.top_cpu, true, st);
+            });
             ui.add_space(4.0);
-            theme::titled_card(ui, &p, "Top processos · RAM", |ui| proc_table(ui, &p, "p_mem", &s.top_mem, false));
+            theme::titled_card(ui, &p, "Top processos · RAM", |ui| {
+                proc_table(ui, &p, "p_mem", &s.top_mem, false, st);
+            });
             ui.add_space(4.0);
             theme::titled_card(ui, &p, "Máquina", |ui| {
                 ui.label(RichText::new(&s.os).color(p.text));
@@ -138,8 +187,8 @@ pub fn show(ui: &mut Ui, cx: &Cx) {
     });
 }
 
-fn proc_table(ui: &mut Ui, p: &Palette, id: &str, rows: &[ProcInfo], by_cpu: bool) {
-    egui::Grid::new(id).num_columns(3).spacing([14.0, 4.0]).show(ui, |ui| {
+fn proc_table(ui: &mut Ui, p: &Palette, id: &str, rows: &[ProcInfo], by_cpu: bool, st: &mut SystemState) {
+    egui::Grid::new(id).num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
         for r in rows {
             let name: String = r.name.chars().take(28).collect();
             ui.label(name).on_hover_text(format!("PID {}", r.pid));
@@ -151,10 +200,33 @@ fn proc_table(ui: &mut Ui, p: &Palette, id: &str, rows: &[ProcInfo], by_cpu: boo
                 ui.label(RichText::new(b).strong());
                 ui.label(RichText::new(a).color(p.muted));
             }
+            if theme::icon_button(ui, p, theme::Icon::Close, true).on_hover_text("Fechar este programa").clicked() {
+                st.asking = Some((r.pid, r.name.clone()));
+                st.msg = None;
+            }
             ui.end_row();
         }
     });
     if rows.is_empty() {
         theme::caption(ui, p, "Coletando…");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_asks_first() {
+        let (cx, mut scr) = (crate::uitest::cx(), crate::uitest::Screen::new());
+        // this very process: the close is always refused
+        let mut st = SystemState { asking: Some((std::process::id(), "Jogo.exe".into())), msg: None };
+        for _ in 0..2 {
+            scr.frame(vec![], |ui| st.close_ui(ui, &cx.pal));
+        }
+        scr.click("Fechar", |ui| st.close_ui(ui, &cx.pal));
+        assert!(matches!(st.msg, Some(Err(_))) && st.asking.is_some());
+        scr.click("Cancelar", |ui| st.close_ui(ui, &cx.pal));
+        assert!(st.asking.is_none());
     }
 }

@@ -130,10 +130,17 @@ pub struct Settings {
     pub ignored_version: String,
     /// Home cards the user turned off (keys from `tabs::home::CARDS`)
     pub home_hidden: Vec<String>,
+    /// Home cards in the user's order; the ones not listed come after, in the default order
+    pub home_order: Vec<String>,
+    /// side menu, same rules, with keys from `Tab::key`
+    pub tabs_hidden: Vec<String>,
+    pub tabs_order: Vec<String>,
     /// show the full-window clock after this many idle minutes (0 = never)
     pub clock_after_min: u32,
     /// remind to stand up after this many minutes at the PC (0 = never)
     pub break_every_min: u32,
+    /// warn when a disk or the memory is almost full
+    pub notify_low: bool,
 }
 
 impl Default for Settings {
@@ -160,10 +167,19 @@ impl Default for Settings {
             auto_update: true,
             ignored_version: String::new(),
             home_hidden: Vec::new(),
+            home_order: Vec::new(),
+            tabs_hidden: Vec::new(),
+            tabs_order: Vec::new(),
             clock_after_min: 0,
             break_every_min: 0,
+            notify_low: true,
         }
     }
+}
+
+/// Sort by the user's order; items missing from it keep their relative order at the end.
+pub fn arrange<T>(items: &mut [T], order: &[String], key: impl Fn(&T) -> String) {
+    items.sort_by_key(|t| order.iter().position(|o| *o == key(t)).unwrap_or(usize::MAX));
 }
 
 impl Settings {

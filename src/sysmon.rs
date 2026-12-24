@@ -59,6 +59,53 @@ impl SysSnapshot {
     }
 }
 
+const GB: u64 = 1 << 30;
+const MEM_FULL_FOR: Duration = Duration::from_secs(120);
+
+/// Tells once when a disk or the memory is almost full, and again only after it got better in between.
+#[derive(Default)]
+pub struct LowWatch {
+    disks: Vec<String>,
+    mem_since: Option<Instant>,
+    mem_told: bool,
+}
+
+impl LowWatch {
+    pub fn check(&mut self, s: &SysSnapshot, now: Instant) -> Option<String> {
+        if !s.ready {
+            return None;
+        }
+        // small drives (USB sticks, recovery partitions) are often full on purpose
+        for d in s.disks.iter().filter(|d| d.total >= 32 * GB) {
+            let told = self.disks.contains(&d.label);
+            if d.avail < 5 * GB && !told {
+                self.disks.push(d.label.clone());
+                return Some(format!(
+                    "O disco {} está quase cheio: {} livres",
+                    d.label,
+                    crate::theme::fmt_bytes(d.avail)
+                ));
+            }
+            if d.avail > 7 * GB && told {
+                self.disks.retain(|l| *l != d.label);
+            }
+        }
+        let mem = s.mem_pct();
+        if mem < 95.0 {
+            self.mem_since = None;
+            self.mem_told &= mem > 90.0;
+            return None;
+        }
+        // a short peak is normal
+        let since = *self.mem_since.get_or_insert(now);
+        if self.mem_told || now.saturating_duration_since(since) < MEM_FULL_FOR {
+            return None;
+        }
+        self.mem_told = true;
+        Some(format!("A memória está quase cheia ({mem:.0}%). Feche algum programa para evitar travamentos"))
+    }
+}
+
 pub fn pct(used: u64, total: u64) -> f32 {
     if total == 0 { 0.0 } else { (used as f64 / total as f64 * 100.0) as f32 }
 }
@@ -268,5 +315,38 @@ fn sleep_checked(stop: &AtomicBool, total: Duration) {
             break;
         }
         std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn low_watch_tells_once() {
+        let disk = |avail| DiskInfo { label: "C:".into(), total: 100 * GB, avail };
+        let snap = |avail, mem_used| SysSnapshot {
+            ready: true,
+            mem_used,
+            mem_total: 100,
+            disks: vec![disk(avail), DiskInfo { label: "USB".into(), total: 8 * GB, avail: 0 }],
+            ..SysSnapshot::default()
+        };
+        let (mut w, t) = (LowWatch::default(), Instant::now());
+        let s = Duration::from_secs;
+        assert!(w.check(&SysSnapshot::default(), t).is_none());
+        assert!(w.check(&snap(50 * GB, 50), t).is_none());
+        assert!(w.check(&snap(4 * GB, 50), t).is_some_and(|m| m.contains("C:")));
+        assert!(w.check(&snap(4 * GB, 50), t).is_none());
+        assert!(w.check(&snap(6 * GB, 50), t).is_none()); // not enough to warn again
+        assert!(w.check(&snap(4 * GB, 50), t).is_none());
+        assert!(w.check(&snap(8 * GB, 50), t).is_none());
+        assert!(w.check(&snap(4 * GB, 50), t).is_some());
+
+        assert!(w.check(&snap(4 * GB, 96), t).is_none());
+        assert!(w.check(&snap(4 * GB, 94), t + s(100)).is_none()); // the peak ended
+        assert!(w.check(&snap(4 * GB, 96), t + s(130)).is_none());
+        assert!(w.check(&snap(4 * GB, 96), t + s(250)).is_some_and(|m| m.contains("96%")));
+        assert!(w.check(&snap(4 * GB, 96), t + s(900)).is_none());
     }
 }

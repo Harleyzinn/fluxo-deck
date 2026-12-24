@@ -158,14 +158,7 @@ fn brl(v: f64) -> String {
     };
     let s = format!("{:.digits$}", v.abs());
     let (int, dec) = s.split_once('.').unwrap_or((&s, "00"));
-    let mut out = String::new();
-    for (i, c) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i).is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(c);
-    }
-    format!("{}{out},{dec}", if v < 0.0 { "-" } else { "" })
+    format!("{}{},{dec}", if v < 0.0 { "-" } else { "" }, theme::thousands(int))
 }
 
 pub struct MarketState {
