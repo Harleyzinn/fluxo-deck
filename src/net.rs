@@ -9,6 +9,8 @@ pub struct Device {
     pub ip: Ipv4Addr,
     pub mac: Option<[u8; 6]>,
     pub me: bool,
+    /// hostname the network gives back (reverse DNS), when it has one
+    pub name: Option<String>,
 }
 
 /// A running scan; the UI polls `rx` once a frame, like the disk scan.
@@ -68,7 +70,11 @@ fn scan() -> Result<Vec<Device>, String> {
     }
     seen.sort_by_key(|ip| ip.octets());
     seen.dedup();
-    Ok(seen.into_iter().map(|ip| Device { ip, mac: macs.get(&ip).copied(), me: ip == local }).collect())
+    let names = imp::names(&seen);
+    Ok(seen
+        .into_iter()
+        .map(|ip| Device { ip, mac: macs.get(&ip).copied(), me: ip == local, name: names.get(&ip).cloned() })
+        .collect())
 }
 
 #[cfg(windows)]
@@ -79,6 +85,9 @@ mod imp {
     use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, INVALID_HANDLE_VALUE, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetIpNetTable, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, MIB_IPNETROW_LH, MIB_IPNETTABLE,
+    };
+    use windows_sys::Win32::Networking::WinSock::{
+        ADDRESS_FAMILY, AF_INET, IN_ADDR, IN_ADDR_0, NI_NAMEREQD, SOCKADDR_IN, getnameinfo,
     };
 
     const THREADS: usize = 24;
@@ -160,6 +169,54 @@ mod imp {
         }
         map
     }
+
+    /// Reverse-DNS names for the addresses, resolved in parallel; addresses with no name are left out.
+    pub fn names(ips: &[Ipv4Addr]) -> HashMap<Ipv4Addr, String> {
+        let out = Mutex::new(HashMap::new());
+        std::thread::scope(|s| {
+            for chunk in ips.chunks(ips.len().div_ceil(THREADS).max(1)) {
+                let out = &out;
+                s.spawn(move || {
+                    for &ip in chunk {
+                        if let Some(n) = reverse_dns(ip) {
+                            out.lock().unwrap().insert(ip, n);
+                        }
+                    }
+                });
+            }
+        });
+        out.into_inner().unwrap()
+    }
+
+    /// Winsock is already up: std starts it for the UDP socket in `local_ipv4` (called first) and
+    /// never shuts it down. NI_NAMEREQD returns a real name or nothing, never the address back.
+    fn reverse_dns(ip: Ipv4Addr) -> Option<String> {
+        let sa = SOCKADDR_IN {
+            sin_family: AF_INET as ADDRESS_FAMILY,
+            sin_port: 0,
+            sin_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes(ip.octets()) } },
+            sin_zero: [0; 8],
+        };
+        let mut host = [0u8; 256];
+        // SAFETY: a filled SOCKADDR_IN of the stated size; host is 256 bytes; no service name wanted.
+        let rc = unsafe {
+            getnameinfo(
+                (&raw const sa).cast(),
+                std::mem::size_of::<SOCKADDR_IN>() as i32,
+                host.as_mut_ptr(),
+                host.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                NI_NAMEREQD as i32,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        let end = host.iter().position(|&b| b == 0).unwrap_or(host.len());
+        let name = String::from_utf8_lossy(&host[..end]).into_owned();
+        (!name.is_empty()).then_some(name)
+    }
 }
 
 #[cfg(not(windows))]
@@ -170,6 +227,9 @@ mod imp {
         Vec::new()
     }
     pub fn arp_table(_: Ipv4Addr) -> HashMap<Ipv4Addr, [u8; 6]> {
+        HashMap::new()
+    }
+    pub fn names(_: &[Ipv4Addr]) -> HashMap<Ipv4Addr, String> {
         HashMap::new()
     }
 }

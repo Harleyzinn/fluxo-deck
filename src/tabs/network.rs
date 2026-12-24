@@ -2,10 +2,23 @@
 
 use super::Cx;
 use crate::net::{self, Device, Job};
+use crate::store;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, RichText, Ui};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const AUTO_EVERY: Duration = Duration::from_secs(30);
+
+#[derive(Default, Serialize, Deserialize)]
+struct NetData {
+    /// MAC → the name you gave the device, so it is recognised on the next scan.
+    labels: HashMap<String, String>,
+    auto: bool,
+}
 
 #[derive(Default)]
 pub struct NetworkState {
@@ -14,9 +27,27 @@ pub struct NetworkState {
     gateway: String,
     msg: Option<(String, bool)>,
     scanned: bool,
+    last: Option<Instant>,
+    /// MACs seen in an earlier scan; anything outside it in a later scan is "new".
+    known: HashSet<String>,
+    fresh: HashSet<String>,
+    data: NetData,
+    path: PathBuf,
 }
 
 impl NetworkState {
+    pub fn load(path: PathBuf) -> (Self, Option<String>) {
+        let l = store::load_or_default::<NetData>(&path);
+        (Self { data: l.value, path, ..Default::default() }, l.warning)
+    }
+
+    fn save(&mut self) {
+        self.data.labels.retain(|_, v| !v.trim().is_empty());
+        if let Err(e) = store::save_atomic(&self.path, &self.data) {
+            self.msg = Some((trf!("Falha ao salvar: {e}", "Could not save: {e}"), true));
+        }
+    }
+
     fn start(&mut self) {
         if self.job.is_some() {
             return;
@@ -26,7 +57,7 @@ impl NetworkState {
         {
             self.gateway = net::gateway_guess(ip).to_string();
         }
-        self.msg = None;
+        self.last = Some(Instant::now());
         self.job = Some(net::start());
     }
 
@@ -34,6 +65,11 @@ impl NetworkState {
         let Some(job) = &self.job else { return };
         match job.rx.try_recv() {
             Ok(Ok(d)) => {
+                let macs: HashSet<String> = d.iter().filter_map(|x| x.mac.map(|m| net::mac_str(&m))).collect();
+                if !self.known.is_empty() {
+                    self.fresh = macs.difference(&self.known).cloned().collect();
+                }
+                self.known.extend(macs);
                 self.devices = d;
                 self.scanned = true;
                 self.job = None;
@@ -60,8 +96,13 @@ impl NetworkState {
     pub fn show(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
         self.poll();
+        if self.data.auto && self.job.is_none() && self.last.is_none_or(|t| t.elapsed() >= AUTO_EVERY) {
+            self.start();
+        }
         if self.job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
+        } else if self.data.auto {
+            ui.ctx().request_repaint_after(AUTO_EVERY);
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             self.controls_ui(ui, &p);
@@ -82,6 +123,9 @@ impl NetworkState {
                     .clicked()
                 {
                     self.start();
+                }
+                if ui.checkbox(&mut self.data.auto, tr!("Atualizar sozinho", "Auto refresh")).changed() {
+                    self.save();
                 }
                 if self.job.is_some() {
                     ui.add(egui::Spinner::new());
@@ -121,21 +165,27 @@ impl NetworkState {
             );
             return;
         }
+        let devices = self.devices.clone();
         let gateway = self.gateway.trim().to_string();
         let mut copy: Option<String> = None;
         let mut router = false;
-        for d in &self.devices {
+        let mut dirty = false;
+        for d in &devices {
+            let key = d.mac.map(|m| net::mac_str(&m));
+            let is_new = key.as_ref().is_some_and(|k| self.fresh.contains(k));
             theme::card(ui, p, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(d.ip.to_string()).strong().monospace());
-                    match &d.mac {
-                        Some(m) => ui.label(RichText::new(net::mac_str(m)).monospace().color(p.muted)),
-                        None => ui.label(RichText::new("—").color(p.muted)),
-                    };
+                    if let Some(n) = &d.name {
+                        ui.label(RichText::new(n).color(p.text));
+                    }
                     if d.me {
                         theme::caption(ui, p, tr!("· este PC", "· this PC"));
                     } else if d.ip.to_string() == gateway {
                         theme::caption(ui, p, tr!("· roteador", "· router"));
+                    }
+                    if is_new {
+                        ui.label(RichText::new(tr!("novo", "new")).small().strong().color(p.accent));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if !d.me
@@ -144,15 +194,33 @@ impl NetworkState {
                         {
                             router = true;
                         }
-                        if let Some(m) = &d.mac
+                        if let Some(k) = &key
                             && ui.small_button(tr!("Copiar MAC", "Copy MAC")).clicked()
                         {
-                            copy = Some(net::mac_str(m));
+                            copy = Some(k.clone());
                         }
                     });
                 });
+                ui.horizontal_wrapped(|ui| match &key {
+                    Some(k) => {
+                        let buf = self.data.labels.entry(k.clone()).or_default();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(buf).hint_text(tr!("apelido", "label")).desired_width(160.0),
+                            )
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                        theme::caption(ui, p, k);
+                    }
+                    None => theme::caption(ui, p, tr!("sem MAC", "no MAC")),
+                });
             });
             ui.add_space(3.0);
+        }
+        if dirty {
+            self.save();
         }
         if let Some(m) = copy {
             ui.ctx().copy_text(m);

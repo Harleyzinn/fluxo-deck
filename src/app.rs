@@ -161,6 +161,8 @@ impl DeckApp {
         warnings.extend(w);
         let (tools, w) = tabs::tools::ToolsState::new(&cc.egui_ctx);
         warnings.extend(w);
+        let (network, w) = tabs::network::NetworkState::load(dir.join("network.json"));
+        warnings.extend(w);
         if settings.auto_theme == store::AutoTheme::Start {
             settings.look = tabs::themes::random(&settings);
         }
@@ -217,7 +219,7 @@ impl DeckApp {
             hw: HwSampler::start(cc.egui_ctx.clone()),
             periph: crate::periph::PeriphSampler::start(cc.egui_ctx.clone()),
             disk,
-            network: Default::default(),
+            network,
             tools,
             settings_path: dir.join("settings.json"),
             settings_dirty_at: None,
