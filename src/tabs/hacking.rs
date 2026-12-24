@@ -1,0 +1,666 @@
+//! "Hacking": a small, lawful security toolkit — scan your own machines' ports, check whether a
+//! password has leaked (without sending the password), generate strong ones, and a CTF-style
+//! encode/decode box. Nothing here attacks other people's devices: no forced disconnect, no traffic
+//! capture, no credential cracking. It is for your own network, your own PC and learning.
+
+use super::Cx;
+use crate::store;
+use crate::theme::{self, Palette};
+use crate::weather::http_get;
+use base64::Engine;
+use eframe::egui::{self, RichText, Ui};
+use serde::{Deserialize, Serialize};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
+
+const THREADS: usize = 16;
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(600);
+
+/// Well-known TCP ports and the service usually behind them, shown when one is open.
+const COMMON: &[(u16, &str)] = &[
+    (21, "FTP"),
+    (22, "SSH"),
+    (23, "Telnet"),
+    (25, "SMTP"),
+    (53, "DNS"),
+    (80, "HTTP"),
+    (110, "POP3"),
+    (135, "RPC"),
+    (139, "NetBIOS"),
+    (143, "IMAP"),
+    (443, "HTTPS"),
+    (445, "SMB"),
+    (587, "SMTP"),
+    (993, "IMAPS"),
+    (995, "POP3S"),
+    (1433, "MSSQL"),
+    (1521, "Oracle"),
+    (3306, "MySQL"),
+    (3389, "RDP"),
+    (5432, "Postgres"),
+    (5900, "VNC"),
+    (6379, "Redis"),
+    (8000, "HTTP"),
+    (8080, "HTTP"),
+    (8443, "HTTPS"),
+    (8888, "HTTP"),
+    (9000, "HTTP"),
+    (27017, "MongoDB"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sec {
+    Ports,
+    Pass,
+    Toolkit,
+}
+
+#[derive(Clone)]
+struct Port {
+    num: u16,
+    service: &'static str,
+}
+
+struct PortJob {
+    rx: Receiver<Result<Vec<Port>, String>>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct HackData {
+    /// last host typed in the port scanner, so it comes back next time
+    host: String,
+}
+
+pub struct HackingState {
+    sec: Sec,
+    data: HackData,
+    path: PathBuf,
+    port_job: Option<PortJob>,
+    ports: Vec<Port>,
+    scanned: Option<String>,
+    port_msg: Option<String>,
+    pw: String,
+    pw_show: bool,
+    gen_len: usize,
+    gen_symbols: bool,
+    pwned_job: Option<Receiver<Result<u64, String>>>,
+    pwned: Option<Result<u64, String>>,
+    text: String,
+}
+
+impl HackingState {
+    pub fn load(path: PathBuf) -> (Self, Option<String>) {
+        let l = store::load_or_default::<HackData>(&path);
+        let s = Self {
+            sec: Sec::Ports,
+            data: l.value,
+            path,
+            port_job: None,
+            ports: Vec::new(),
+            scanned: None,
+            port_msg: None,
+            pw: String::new(),
+            pw_show: false,
+            gen_len: 16,
+            gen_symbols: true,
+            pwned_job: None,
+            pwned: None,
+            text: String::new(),
+        };
+        (s, l.warning)
+    }
+
+    fn save(&mut self) {
+        if let Err(e) = store::save_atomic(&self.path, &self.data) {
+            self.port_msg = Some(trf!("Falha ao salvar: {e}", "Could not save: {e}"));
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, cx: &Cx) {
+        let p = cx.pal;
+        ui.horizontal(|ui| {
+            for (s, name) in [
+                (Sec::Ports, tr!("Portas", "Ports")),
+                (Sec::Pass, tr!("Senhas", "Passwords")),
+                (Sec::Toolkit, tr!("Caixa CTF", "CTF box")),
+            ] {
+                ui.selectable_value(&mut self.sec, s, name);
+            }
+        });
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.sec {
+            Sec::Ports => self.ports_ui(ui, &p),
+            Sec::Pass => self.pass_ui(ui, &p),
+            Sec::Toolkit => self.toolkit_ui(ui, &p),
+        });
+    }
+
+    // --- Ports -----------------------------------------------------------------
+
+    fn scan(&mut self, host: String) {
+        let host = host.trim().to_string();
+        if host.is_empty() || self.port_job.is_some() {
+            return;
+        }
+        self.port_msg = None;
+        self.ports.clear();
+        self.scanned = Some(host.clone());
+        self.port_job = Some(scan_ports(host));
+    }
+
+    fn poll_ports(&mut self) {
+        let Some(job) = &self.port_job else { return };
+        match job.rx.try_recv() {
+            Ok(Ok(v)) => {
+                self.ports = v;
+                self.port_job = None;
+            }
+            Ok(Err(e)) => {
+                self.port_msg = Some(e);
+                self.scanned = None;
+                self.port_job = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.port_job = None,
+        }
+    }
+
+    fn ports_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        self.poll_ports();
+        if self.port_job.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        let mut go = None;
+        theme::titled_card(ui, p, tr!("Scan de portas", "Port scan"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.data.host)
+                        .hint_text(tr!("IP ou host (ex: 192.168.0.1)", "IP or host (e.g. 192.168.0.1)"))
+                        .desired_width(220.0),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let ok = !self.data.host.trim().is_empty() && self.port_job.is_none();
+                if ui.add_enabled(ok, egui::Button::new(tr!("Escanear", "Scan"))).clicked() || (enter && ok) {
+                    go = Some(self.data.host.clone());
+                }
+                if ui.add_enabled(self.port_job.is_none(), egui::Button::new(tr!("Este PC", "This PC"))).clicked() {
+                    self.data.host = "127.0.0.1".into();
+                    go = Some("127.0.0.1".into());
+                }
+                if self.port_job.is_some() {
+                    ui.add(egui::Spinner::new());
+                }
+            });
+            theme::caption(
+                ui,
+                p,
+                tr!(
+                    "Veja quais portas conhecidas estão abertas num aparelho. Use só na sua própria rede. Aberto não quer dizer vulnerável — serve para você saber o que está exposto e fechar o que não usa.",
+                    "See which well-known ports are open on a device. Use it only on your own network. Open does not mean vulnerable — it is so you know what is exposed and can close what you do not use."
+                ),
+            );
+        });
+        if let Some(h) = go {
+            self.scan(h);
+            self.save();
+        }
+        ui.add_space(6.0);
+        if let Some(e) = &self.port_msg {
+            ui.label(RichText::new(e).color(p.danger));
+            return;
+        }
+        let Some(host) = self.scanned.clone() else {
+            theme::caption(ui, p, tr!("Digite um host e clique em Escanear.", "Type a host and click Scan."));
+            return;
+        };
+        if self.port_job.is_some() {
+            theme::caption(ui, p, trf!("varrendo {}…", "scanning {}…", host));
+            return;
+        }
+        if self.ports.is_empty() {
+            theme::caption(
+                ui,
+                p,
+                trf!("Nenhuma porta conhecida aberta em {}.", "No well-known port open on {}.", host),
+            );
+            return;
+        }
+        theme::caption(ui, p, trf!("{} · {} portas abertas", "{} · {} open ports", host, self.ports.len()));
+        ui.add_space(4.0);
+        for port in &self.ports.clone() {
+            theme::card(ui, p, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(port.num.to_string()).strong().monospace());
+                    theme::caption(ui, p, port.service);
+                });
+            });
+            ui.add_space(3.0);
+        }
+    }
+
+    // --- Passwords -------------------------------------------------------------
+
+    fn poll_pwned(&mut self) {
+        let Some(rx) = &self.pwned_job else { return };
+        match rx.try_recv() {
+            Ok(r) => {
+                self.pwned = Some(r);
+                self.pwned_job = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.pwned_job = None,
+        }
+    }
+
+    fn pass_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        self.poll_pwned();
+        if self.pwned_job.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        theme::titled_card(
+            ui,
+            p,
+            tr!("Senha vazada? (Have I Been Pwned)", "Leaked password? (Have I Been Pwned)"),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.pw)
+                            .password(!self.pw_show)
+                            .hint_text(tr!("senha para testar", "password to test"))
+                            .desired_width(220.0),
+                    );
+                    ui.checkbox(&mut self.pw_show, tr!("mostrar", "show"));
+                    let ok = !self.pw.is_empty() && self.pwned_job.is_none();
+                    if ui.add_enabled(ok, egui::Button::new(tr!("Verificar", "Check"))).clicked() {
+                        let pw = self.pw.clone();
+                        self.pwned = None;
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(pwned_count(&pw));
+                            ctx.request_repaint();
+                        });
+                        self.pwned_job = Some(rx);
+                    }
+                    if self.pwned_job.is_some() {
+                        ui.add(egui::Spinner::new());
+                    }
+                });
+                if !self.pw.is_empty() {
+                    let (bits, label) = strength(&self.pw);
+                    ui.label(
+                        RichText::new(trf!("força: {} (~{} bits)", "strength: {} (~{} bits)", label, bits as u64))
+                            .color(p.muted),
+                    );
+                }
+                match &self.pwned {
+                    Some(Ok(0)) => ui.label(
+                        RichText::new(tr!("Não apareceu em vazamentos conhecidos.", "Not found in known leaks."))
+                            .color(p.ok),
+                    ),
+                    Some(Ok(n)) => ui.label(
+                        RichText::new(trf!(
+                            "Apareceu em {} vazamentos. Não use essa senha.",
+                            "Found in {} leaks. Do not use this password.",
+                            theme::thousands(&n.to_string())
+                        ))
+                        .color(p.danger),
+                    ),
+                    Some(Err(e)) => ui.label(RichText::new(e).color(p.danger)),
+                    None => ui.label(""),
+                };
+                theme::caption(
+                    ui,
+                    p,
+                    tr!(
+                        "A senha nunca sai do seu PC: só os 5 primeiros caracteres do hash SHA-1 vão para a API, que devolve a lista para conferir aqui (k-anonymato).",
+                        "The password never leaves your PC: only the first 5 characters of its SHA-1 hash go to the API, which returns the list to check here (k-anonymity)."
+                    ),
+                );
+            },
+        );
+        ui.add_space(6.0);
+        theme::titled_card(ui, p, tr!("Gerar senha forte", "Generate a strong password"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Slider::new(&mut self.gen_len, 8..=48).text(tr!("tamanho", "length")));
+                ui.checkbox(&mut self.gen_symbols, tr!("símbolos", "symbols"));
+                if ui.button(tr!("Gerar", "Generate")).clicked() {
+                    self.pw = gen_password(self.gen_len, self.gen_symbols);
+                    self.pw_show = true;
+                    self.pwned = None;
+                }
+            });
+            theme::caption(
+                ui,
+                p,
+                tr!(
+                    "Vai para o campo acima; marque \"mostrar\" para copiá-la.",
+                    "It fills the field above; tick \"show\" to copy it."
+                ),
+            );
+        });
+    }
+
+    // --- CTF box ---------------------------------------------------------------
+
+    fn toolkit_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        theme::titled_card(ui, p, tr!("Caixa CTF — codificar e decodificar", "CTF box — encode and decode"), |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut self.text)
+                    .hint_text(tr!("cole o texto aqui", "paste the text here"))
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(3),
+            );
+        });
+        ui.add_space(6.0);
+        let bytes = self.text.as_bytes();
+        let rows: [(&str, String); 8] = [
+            ("Base64", base64::engine::general_purpose::STANDARD.encode(bytes)),
+            (tr!("Base64 decodificado", "Base64 decoded"), from_base64(&self.text)),
+            ("Hex", hex_encode(bytes)),
+            (tr!("Hex decodificado", "Hex decoded"), hex_decode(&self.text)),
+            ("ROT13", rot13(&self.text)),
+            (tr!("URL codificado", "URL encoded"), url_encode(bytes)),
+            ("SHA-1", sha1_hex(bytes)),
+            ("SHA-256", sha256_hex(bytes)),
+        ];
+        let mut copy: Option<String> = None;
+        for (name, value) in rows {
+            theme::card(ui, p, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(name).small().strong().color(p.muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !value.is_empty() && ui.small_button(tr!("Copiar", "Copy")).clicked() {
+                            copy = Some(value.clone());
+                        }
+                    });
+                });
+                ui.add(
+                    egui::Label::new(RichText::new(if value.is_empty() { "—".into() } else { value }).monospace())
+                        .wrap(),
+                );
+            });
+            ui.add_space(3.0);
+        }
+        if let Some(v) = copy {
+            ui.ctx().copy_text(v);
+        }
+    }
+}
+
+// --- port scan worker ----------------------------------------------------------
+
+fn scan_ports(host: String) -> PortJob {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(run_scan(&host));
+    });
+    PortJob { rx }
+}
+
+fn run_scan(host: &str) -> Result<Vec<Port>, String> {
+    // resolve once (an IP resolves offline; a name hits DNS); port 0 just to form an address
+    let ip = (host, 0u16)
+        .to_socket_addrs()
+        .map_err(|_| trf!("host inválido: {}", "invalid host: {}", host))?
+        .next()
+        .ok_or_else(|| trf!("host não encontrado: {}", "host not found: {}", host))?
+        .ip();
+    let out = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for chunk in COMMON.chunks(COMMON.len().div_ceil(THREADS)) {
+            let out = &out;
+            s.spawn(move || {
+                for &(num, service) in chunk {
+                    if TcpStream::connect_timeout(&SocketAddr::new(ip, num), CONNECT_TIMEOUT).is_ok() {
+                        out.lock().unwrap().push(Port { num, service });
+                    }
+                }
+            });
+        }
+    });
+    let mut v = out.into_inner().unwrap();
+    v.sort_by_key(|x| x.num);
+    Ok(v)
+}
+
+// --- password strength / leak check -------------------------------------------
+
+/// Rough entropy of a password: length × bits per character from the classes it uses.
+fn strength(pw: &str) -> (f64, &'static str) {
+    let mut pool = 0u32;
+    if pw.chars().any(|c| c.is_ascii_lowercase()) {
+        pool += 26;
+    }
+    if pw.chars().any(|c| c.is_ascii_uppercase()) {
+        pool += 26;
+    }
+    if pw.chars().any(|c| c.is_ascii_digit()) {
+        pool += 10;
+    }
+    if pw.chars().any(|c| !c.is_ascii_alphanumeric()) {
+        pool += 33;
+    }
+    let bits = if pool <= 1 { 0.0 } else { pw.chars().count() as f64 * (pool as f64).log2() };
+    let label = match bits as u64 {
+        0..=35 => tr!("fraca", "weak"),
+        36..=59 => tr!("média", "fair"),
+        60..=89 => tr!("forte", "strong"),
+        _ => tr!("excelente", "excellent"),
+    };
+    (bits, label)
+}
+
+/// How many times this exact password appears in known breaches, via Have I Been Pwned's
+/// range API: only the first 5 hex chars of its SHA-1 are sent, never the password.
+fn pwned_count(pw: &str) -> Result<u64, String> {
+    let hash = sha1_hex(pw.as_bytes()).to_uppercase();
+    let (prefix, suffix) = hash.split_at(5);
+    let body = http_get(&format!("https://api.pwnedpasswords.com/range/{prefix}"))?;
+    Ok(find_suffix(&body, suffix))
+}
+
+/// Find `suffix`'s count in an HIBP range response ("SUFFIX:count" per line).
+fn find_suffix(body: &str, suffix: &str) -> u64 {
+    body.lines()
+        .find_map(|l| {
+            let (s, c) = l.split_once(':')?;
+            (s.trim() == suffix).then(|| c.trim().parse().ok())
+        })
+        .flatten()
+        .unwrap_or(0)
+}
+
+fn gen_password(len: usize, symbols: bool) -> String {
+    let mut pool: Vec<u8> = Vec::new();
+    pool.extend(b'a'..=b'z');
+    pool.extend(b'A'..=b'Z');
+    pool.extend(b'0'..=b'9');
+    if symbols {
+        pool.extend_from_slice(b"!@#$%^&*()-_=+[]{};:,.?");
+    }
+    let n = pool.len() as u16;
+    // rejection sampling so every character is equally likely (no modulo bias)
+    let limit = (256 / n * n) as u8;
+    let mut out = String::with_capacity(len);
+    let mut buf = [0u8; 1];
+    while out.len() < len {
+        rand_bytes(&mut buf);
+        if buf[0] < limit {
+            out.push(pool[(buf[0] as u16 % n) as usize] as char);
+        }
+    }
+    out
+}
+
+// --- CTF transforms ------------------------------------------------------------
+
+fn from_base64(s: &str) -> String {
+    base64::engine::general_purpose::STANDARD
+        .decode(s.trim())
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_decode(s: &str) -> String {
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(2) {
+        return String::new();
+    }
+    let (pairs, _) = clean.as_chunks::<2>();
+    let bytes: Option<Vec<u8>> =
+        pairs.iter().map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
+    bytes.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+fn rot13(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'a'..='z' => (((c as u8 - b'a' + 13) % 26) + b'a') as char,
+            'A'..='Z' => (((c as u8 - b'A' + 13) % 26) + b'A') as char,
+            _ => c,
+        })
+        .collect()
+}
+
+fn url_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// SHA-1 of `data` as lowercase hex. Used only for the HIBP k-anonymity lookup, not to protect secrets.
+fn sha1_hex(data: &[u8]) -> String {
+    let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let ml = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&ml.to_be_bytes());
+    let (blocks, _) = msg.as_chunks::<64>();
+    for block in blocks {
+        let mut w = [0u32; 80];
+        for (i, word) in w.iter_mut().take(16).enumerate() {
+            *word = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let tmp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = tmp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Fill `buf` with random bytes from the OS CSPRNG.
+#[cfg(windows)]
+fn rand_bytes(buf: &mut [u8]) {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    // SAFETY: null algorithm handle with the system-preferred-RNG flag is the documented no-setup path.
+    unsafe {
+        BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    }
+}
+
+// shortcut: non-Windows builds (not shipped) seed from time, not a CSPRNG; swap for getrandom if ever released.
+#[cfg(not(windows))]
+fn rand_bytes(buf: &mut [u8]) {
+    let mut x =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9E37, |d| d.as_nanos() as u64);
+    for b in buf {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *b = x as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha1_known_vectors() {
+        assert_eq!(sha1_hex(b""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            sha1_hex(b"The quick brown fox jumps over the lazy dog"),
+            "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12"
+        );
+    }
+
+    #[test]
+    fn ctf_round_trips() {
+        let s = "Olá, mundo! 123";
+        assert_eq!(from_base64(&base64::engine::general_purpose::STANDARD.encode(s)), s);
+        assert_eq!(hex_decode(&hex_encode(s.as_bytes())), s);
+        assert_eq!(rot13(&rot13(s)), s);
+        assert_eq!(url_encode(b"a b/c"), "a%20b%2Fc");
+        assert_eq!(hex_decode("zz"), ""); // bad hex, not a panic
+        assert_eq!(from_base64("!!!"), "");
+    }
+
+    #[test]
+    fn pwned_parsing() {
+        // body is "SUFFIX:count", one per line; the compared suffix is the hash minus its first 5 chars
+        let body = "003D68EB55068C33ACE09247EE4C639306B:3\r\n1E4C9B93F3F0682250B6CF8331B7EE68FD8:2";
+        assert_eq!(find_suffix(body, "1E4C9B93F3F0682250B6CF8331B7EE68FD8"), 2);
+        assert_eq!(find_suffix(body, "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"), 0);
+    }
+
+    #[test]
+    fn strength_grows_with_length_and_classes() {
+        assert_eq!(strength("").1, tr!("fraca", "weak"));
+        let weak = strength("aaaa").0;
+        let strong = strength("aA1!aA1!aA1!aA1!").0;
+        assert!(strong > weak);
+    }
+
+    #[test]
+    fn generated_password_has_the_length() {
+        let pw = gen_password(20, true);
+        assert_eq!(pw.chars().count(), 20);
+        assert!(gen_password(8, false).chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+}

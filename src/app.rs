@@ -67,6 +67,7 @@ pub struct DeckApp {
     agenda: AgendaState,
     disk: tabs::disk::DiskState,
     network: tabs::network::NetworkState,
+    hacking: tabs::hacking::HackingState,
     tools: tabs::tools::ToolsState,
     settings_path: PathBuf,
     settings_dirty_at: Option<Instant>,
@@ -163,6 +164,8 @@ impl DeckApp {
         warnings.extend(w);
         let (network, w) = tabs::network::NetworkState::load(dir.join("network.json"));
         warnings.extend(w);
+        let (hacking, w) = tabs::hacking::HackingState::load(dir.join("hacking.json"));
+        warnings.extend(w);
         if settings.auto_theme == store::AutoTheme::Start {
             settings.look = tabs::themes::random(&settings);
         }
@@ -220,6 +223,7 @@ impl DeckApp {
             periph: crate::periph::PeriphSampler::start(cc.egui_ctx.clone()),
             disk,
             network,
+            hacking,
             tools,
             settings_path: dir.join("settings.json"),
             settings_dirty_at: None,
@@ -1209,6 +1213,7 @@ impl eframe::App for DeckApp {
                 Tab::Money => self.money.show(ui, &cx),
                 Tab::Disk => self.disk.show(ui, &cx),
                 Tab::Network => self.network.show(ui, &cx),
+                Tab::Hacking => self.hacking.show(ui, &cx),
                 Tab::Tools => self.tools.show(ui, &cx),
                 Tab::Settings if self.themes.open => {
                     let cover = self.cover.and_then(|c| c.1);

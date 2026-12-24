@@ -543,6 +543,7 @@ pub enum Icon {
     Eye,
     Search,
     Net,
+    Terminal,
 }
 
 /// Draw `icon` centred on `c`, fitting a square of half-size `r`.
@@ -706,6 +707,12 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
                 line(c, o);
                 p.circle_filled(o, r * 0.18, col);
             }
+        }
+        Icon::Terminal => {
+            // a terminal screen with a ">" prompt and a cursor underline
+            p.add(Shape::line(vec![pt(-0.9, -0.7), pt(0.9, -0.7), pt(0.9, 0.7), pt(-0.9, 0.7), pt(-0.9, -0.7)], s));
+            p.add(Shape::line(vec![pt(-0.5, -0.15), pt(-0.2, 0.1), pt(-0.5, 0.35)], s));
+            line(pt(0.05, 0.4), pt(0.5, 0.4));
         }
     }
 }

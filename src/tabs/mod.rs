@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub mod agenda;
 pub mod disk;
 pub mod focus;
+pub mod hacking;
 pub mod hardware;
 pub mod home;
 pub mod market;
@@ -47,11 +48,12 @@ pub enum Tab {
     Roblox,
     Money,
     Network,
+    Hacking,
 }
 
 impl Tab {
     /// The settings file keeps positions in this list, so new tabs go at the end.
-    pub const ALL: [Tab; 19] = [
+    pub const ALL: [Tab; 20] = [
         Tab::Home,
         Tab::System,
         Tab::Hardware,
@@ -71,6 +73,7 @@ impl Tab {
         Tab::Roblox,
         Tab::Money,
         Tab::Network,
+        Tab::Hacking,
     ];
 
     pub fn label(self) -> &'static str {
@@ -94,6 +97,7 @@ impl Tab {
             Tab::Roblox => "Roblox",
             Tab::Money => tr!("Gastos", "Expenses"),
             Tab::Network => tr!("Rede", "Network"),
+            Tab::Hacking => "Hacking",
         }
     }
 
@@ -118,6 +122,7 @@ impl Tab {
             Tab::Roblox => Icon::Blocks,
             Tab::Money => Icon::Coin,
             Tab::Network => Icon::Net,
+            Tab::Hacking => Icon::Terminal,
         }
     }
 
