@@ -17,20 +17,38 @@ impl SystemState {
         if let Some((pid, name)) = self.asking.clone() {
             let mut force = None;
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Fechar {name}?")).strong());
-                if ui.button("Fechar").on_hover_text("O programa ainda pode pedir para salvar").clicked() {
+                ui.label(RichText::new(trf!("Fechar {name}?", "Close {name}?")).strong());
+                if ui
+                    .button(tr!("Fechar", "Close"))
+                    .on_hover_text(tr!(
+                        "O programa ainda pode pedir para salvar",
+                        "The program can still ask you to save"
+                    ))
+                    .clicked()
+                {
                     force = Some(false);
                 }
-                let text = RichText::new("Forçar").color(p.danger);
-                if ui.button(text).on_hover_text("Encerra na hora; o que não foi salvo se perde").clicked() {
+                let text = RichText::new(tr!("Forçar", "Force")).color(p.danger);
+                if ui
+                    .button(text)
+                    .on_hover_text(tr!(
+                        "Encerra na hora; o que não foi salvo se perde",
+                        "Ends it right away; unsaved work is lost"
+                    ))
+                    .clicked()
+                {
                     force = Some(true);
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(tr!("Cancelar", "Cancel")).clicked() {
                     self.asking = None;
                 }
             });
             if let Some(force) = force {
-                let done = if force { format!("{name} encerrado") } else { format!("Pedi para {name} fechar") };
+                let done = if force {
+                    trf!("{name} encerrado", "{name} ended")
+                } else {
+                    trf!("Pedi para {name} fechar", "Asked {name} to close")
+                };
                 self.msg = Some(crate::win::close_program(pid, &name, force).map(|()| done));
                 // "no window" suggests forcing, so the buttons stay
                 if self.msg.as_ref().is_some_and(Result::is_ok) || force {
@@ -53,13 +71,16 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut SystemState) {
     let s = &cx.sys;
     if let Some(e) = &s.error {
         theme::card(ui, &p, |ui| {
-            ui.label(RichText::new(format!("Monitor de sistema indisponível: {e}")).color(p.danger));
+            ui.label(
+                RichText::new(trf!("Monitor de sistema indisponível: {e}", "System monitor unavailable: {e}"))
+                    .color(p.danger),
+            );
         });
         return;
     }
     if !s.ready {
         theme::card(ui, &p, |ui| {
-            ui.label(RichText::new("Coletando dados…").color(p.muted));
+            ui.label(RichText::new(tr!("Coletando dados…", "Collecting data…")).color(p.muted));
         });
         return;
     }
@@ -77,7 +98,12 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut SystemState) {
                         theme::caption(
                             ui,
                             &p,
-                            format!("{} núcleos lógicos · {} processos", s.per_core.len(), s.n_procs),
+                            trf!(
+                                "{} núcleos lógicos · {} processos",
+                                "{} logical cores · {} processes",
+                                s.per_core.len(),
+                                s.n_procs
+                            ),
                         );
                     });
                 });
@@ -104,7 +130,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut SystemState) {
                 });
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, &p, "Memória", |ui| {
+            theme::titled_card(ui, &p, tr!("Memória", "Memory"), |ui| {
                 let m = s.mem_pct();
                 ui.horizontal(|ui| {
                     ui.label(theme::big(format!("{m:.0}%"), 32.0, p.gauge(m)));
@@ -126,10 +152,10 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut SystemState) {
                 }
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, &p, "Rede", |ui| {
+            theme::titled_card(ui, &p, tr!("Rede", "Network"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Baixa {}", theme::fmt_rate(s.down))).color(p.ok).strong());
-                    ui.label(RichText::new(format!("Sobe {}", theme::fmt_rate(s.up))).color(p.accent).strong());
+                    ui.label(RichText::new(trf!("Baixa {}", "Down {}", theme::fmt_rate(s.down))).color(p.ok).strong());
+                    ui.label(RichText::new(trf!("Sobe {}", "Up {}", theme::fmt_rate(s.up))).color(p.accent).strong());
                 });
                 let w = (ui.available_width() - 10.0) / 2.0;
                 ui.horizontal(|ui| {
@@ -140,9 +166,9 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut SystemState) {
 
             // ---------------------------------------------------------------- right
             let ui = &mut cols[1];
-            theme::titled_card(ui, &p, "Discos", |ui| {
+            theme::titled_card(ui, &p, tr!("Discos", "Drives"), |ui| {
                 if s.disks.is_empty() {
-                    theme::caption(ui, &p, "Nenhum volume encontrado.");
+                    theme::caption(ui, &p, tr!("Nenhum volume encontrado.", "No volume found."));
                 }
                 for d in &s.disks {
                     let used = d.total.saturating_sub(d.avail);
@@ -162,19 +188,26 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut SystemState) {
                 }
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, &p, "Top processos · CPU", |ui| {
+            theme::titled_card(ui, &p, tr!("Top processos · CPU", "Top processes · CPU"), |ui| {
                 proc_table(ui, &p, "p_cpu", &s.top_cpu, true, st);
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, &p, "Top processos · RAM", |ui| {
+            theme::titled_card(ui, &p, tr!("Top processos · RAM", "Top processes · RAM"), |ui| {
                 proc_table(ui, &p, "p_mem", &s.top_mem, false, st);
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, &p, "Máquina", |ui| {
+            theme::titled_card(ui, &p, tr!("Máquina", "Machine"), |ui| {
                 ui.label(RichText::new(&s.os).color(p.text));
                 theme::caption(ui, &p, format!("Uptime {}", theme::fmt_uptime(s.uptime)));
                 if s.temps.is_empty() {
-                    theme::caption(ui, &p, "Temperaturas: sem sensores acessíveis (normal no Windows sem admin).");
+                    theme::caption(
+                        ui,
+                        &p,
+                        tr!(
+                            "Temperaturas: sem sensores acessíveis (normal no Windows sem admin).",
+                            "Temperatures: no accessible sensors (normal on Windows without admin)."
+                        ),
+                    );
                 }
                 for (name, t) in &s.temps {
                     ui.horizontal(|ui| {
@@ -200,7 +233,10 @@ fn proc_table(ui: &mut Ui, p: &Palette, id: &str, rows: &[ProcInfo], by_cpu: boo
                 ui.label(RichText::new(b).strong());
                 ui.label(RichText::new(a).color(p.muted));
             }
-            if theme::icon_button(ui, p, theme::Icon::Close, true).on_hover_text("Fechar este programa").clicked() {
+            if theme::icon_button(ui, p, theme::Icon::Close, true)
+                .on_hover_text(tr!("Fechar este programa", "Close this program"))
+                .clicked()
+            {
                 st.asking = Some((r.pid, r.name.clone()));
                 st.msg = None;
             }
@@ -208,7 +244,7 @@ fn proc_table(ui: &mut Ui, p: &Palette, id: &str, rows: &[ProcInfo], by_cpu: boo
         }
     });
     if rows.is_empty() {
-        theme::caption(ui, p, "Coletando…");
+        theme::caption(ui, p, tr!("Coletando…", "Collecting…"));
     }
 }
 

@@ -27,20 +27,20 @@ pub fn trash_refusal(path: &str, protected: &[String], exact: &[String]) -> Opti
     let b = p.as_bytes();
     let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
     if !drive || p.contains("..") || p.starts_with("\\\\") {
-        return Some("caminho inválido");
+        return Some(tr!("caminho inválido", "invalid path"));
     }
     if p.len() == 2 {
-        return Some("a raiz de um disco não pode ser apagada");
+        return Some(tr!("a raiz de um disco não pode ser apagada", "the root of a drive can not be deleted"));
     }
     let low = p.to_lowercase();
     for q in protected {
         let q = tree::norm(q).to_lowercase();
         if !q.is_empty() && (low == q || low.starts_with(&format!("{q}\\"))) {
-            return Some("pasta protegida do sistema");
+            return Some(tr!("pasta protegida do sistema", "protected system folder"));
         }
     }
     if exact.iter().any(|q| tree::norm(q).to_lowercase() == low) {
-        return Some("pasta pessoal/de dados do sistema");
+        return Some(tr!("pasta pessoal/de dados do sistema", "personal or system data folder"));
     }
     None
 }
@@ -71,7 +71,7 @@ pub fn move_to_trash(path: &str) -> Result<(), String> {
         return Err(why.into());
     }
     if !Path::new(path).exists() {
-        return Err("o caminho não existe mais".into());
+        return Err(tr!("o caminho não existe mais", "the path no longer exists").into());
     }
     let mut from = wide(path);
     from.push(0); // double NUL terminator
@@ -83,7 +83,7 @@ pub fn move_to_trash(path: &str) -> Result<(), String> {
     // SAFETY: op is initialised above.
     let rc = unsafe { SHFileOperationW(&mut op) };
     if rc != 0 || op.fAnyOperationsAborted != 0 {
-        return Err(format!("a Lixeira recusou (código {rc})"));
+        return Err(trf!("a Lixeira recusou (código {rc})", "the Recycle Bin refused (code {rc})"));
     }
     Ok(())
 }

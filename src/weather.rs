@@ -24,8 +24,14 @@ pub fn http_agent(timeout: Duration) -> ureq::Agent {
 
 /// Blocking GET with timeout and a 5 MB body cap (own thread only). Errors are plain text.
 pub fn http_get(url: &str) -> Result<String, String> {
-    let mut resp = http_agent(Duration::from_secs(20)).get(url).call().map_err(|e| format!("rede: {e}"))?;
-    resp.body_mut().with_config().limit(5_000_000).lossy_utf8(true).read_to_string().map_err(|e| format!("rede: {e}"))
+    let mut resp =
+        http_agent(Duration::from_secs(20)).get(url).call().map_err(|e| trf!("rede: {e}", "network: {e}"))?;
+    resp.body_mut()
+        .with_config()
+        .limit(5_000_000)
+        .lossy_utf8(true)
+        .read_to_string()
+        .map_err(|e| trf!("rede: {e}", "network: {e}"))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -88,20 +94,20 @@ pub enum Kind {
 /// WMO weather code -> (icon kind, pt-BR label). `day` only matters for clear sky.
 pub fn wmo(code: u8, day: bool) -> (Kind, &'static str) {
     match code {
-        0 => (if day { Kind::Sun } else { Kind::Moon }, "Céu limpo"),
-        1 => (if day { Kind::Sun } else { Kind::Moon }, "Quase limpo"),
-        2 => (Kind::Cloud, "Parcialmente nublado"),
-        3 => (Kind::Cloud, "Nublado"),
-        45 | 48 => (Kind::Fog, "Neblina"),
-        51 | 53 | 55 => (Kind::Rain, "Garoa"),
-        56 | 57 => (Kind::Rain, "Garoa congelante"),
-        61 | 63 | 65 => (Kind::Rain, "Chuva"),
-        66 | 67 => (Kind::Rain, "Chuva congelante"),
-        71 | 73 | 75 | 77 => (Kind::Snow, "Neve"),
-        80..=82 => (Kind::Rain, "Pancadas de chuva"),
-        85 | 86 => (Kind::Snow, "Pancadas de neve"),
-        95 | 96 | 97 | 99 => (Kind::Storm, "Tempestade"),
-        _ => (Kind::Cloud, "Indefinido"),
+        0 => (if day { Kind::Sun } else { Kind::Moon }, tr!("Céu limpo", "Clear sky")),
+        1 => (if day { Kind::Sun } else { Kind::Moon }, tr!("Quase limpo", "Mostly clear")),
+        2 => (Kind::Cloud, tr!("Parcialmente nublado", "Partly cloudy")),
+        3 => (Kind::Cloud, tr!("Nublado", "Cloudy")),
+        45 | 48 => (Kind::Fog, tr!("Neblina", "Fog")),
+        51 | 53 | 55 => (Kind::Rain, tr!("Garoa", "Drizzle")),
+        56 | 57 => (Kind::Rain, tr!("Garoa congelante", "Freezing drizzle")),
+        61 | 63 | 65 => (Kind::Rain, tr!("Chuva", "Rain")),
+        66 | 67 => (Kind::Rain, tr!("Chuva congelante", "Freezing rain")),
+        71 | 73 | 75 | 77 => (Kind::Snow, tr!("Neve", "Snow")),
+        80..=82 => (Kind::Rain, tr!("Pancadas de chuva", "Rain showers")),
+        85 | 86 => (Kind::Snow, tr!("Pancadas de neve", "Snow showers")),
+        95 | 96 | 97 | 99 => (Kind::Storm, tr!("Tempestade", "Thunderstorm")),
+        _ => (Kind::Cloud, tr!("Indefinido", "Unknown")),
     }
 }
 
@@ -153,12 +159,12 @@ fn hhmm(s: &str) -> String {
 }
 
 pub fn parse_forecast(json: &str) -> Result<Forecast, String> {
-    let r: Raw = serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
+    let r: Raw = serde_json::from_str(json).map_err(|e| trf!("resposta inválida: {e}", "invalid response: {e}"))?;
     if r.error {
         return Err(r.reason);
     }
     if r.current.time.is_empty() {
-        return Err("resposta sem dados atuais".into());
+        return Err(tr!("resposta sem dados atuais", "response without current data").into());
     }
     let c = &r.current;
     // 24 hours starting at the current hour (ISO strings compare chronologically)
@@ -224,7 +230,7 @@ struct RawPlace {
 }
 
 pub fn parse_places(json: &str) -> Result<Vec<Place>, String> {
-    let g: RawGeo = serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
+    let g: RawGeo = serde_json::from_str(json).map_err(|e| trf!("resposta inválida: {e}", "invalid response: {e}"))?;
     Ok(g.results
         .into_iter()
         .map(|p| Place {

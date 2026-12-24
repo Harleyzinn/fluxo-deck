@@ -8,7 +8,8 @@ const BORDER: i32 = 4;
 
 /// One pixel per module, black on white in every theme (inverted codes fail on some phones).
 pub fn image(text: &str) -> Result<ColorImage, String> {
-    let qr = QrCode::encode_text(text, QrCodeEcc::Medium).map_err(|_| "Texto longo demais para um QR code")?;
+    let qr = QrCode::encode_text(text, QrCodeEcc::Medium)
+        .map_err(|_| tr!("Texto longo demais para um QR code", "Text too long for a QR code"))?;
     let side = qr.size() + 2 * BORDER;
     let gray: Vec<u8> = (0..side * side)
         .map(|i| if qr.get_module(i % side - BORDER, i / side - BORDER) { Color32::BLACK.r() } else { 255 })

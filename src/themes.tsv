@@ -1,0 +1,252 @@
+default	Cyber Deck	design	left	09090b	111115	e0e0e0	666666	00ffcc	ff0055
+galaxy	Galáxia (Glass)	design	left	06040f	140f28	ffffff	a29bfe	00f0ff	ff007f
+bw	Terminal Grafite	design	left	121415	1a1d1e	f0f2f3	62676b	d1d5d8	7f8588
+pipboy	RobCo Terminal	games	left	050f05	020802	1aff1a	0a880a	1aff1a	1aff1a
+blood	Blood Dragon	games	left	0a0000	140000	ffcccc	880000	ff003c	ff3333
+gold	Deus Ex (Cyberpunk)	games	left	050505	0d0d0d	ffce00	806600	ffce00	e6a800
+nightcity	Night City	games	left	f3e600	0d0d0d	f3e600	888888	00f0ff	ff003c
+ocean	Deep Ocean	design	left	010a15	021226	e0f7ff	447799	00d4ff	0088ff
+matrix	Hacker Matrix	design	left	000300	001a08	d8ffe0	58a96d	00ff41	baffc9
+tron	Tron Grid	cinema	left	05050b	0a0a19	e0ffff	0088aa	00e5ff	ff00ff
+glasslight	Neumorphism Light	design	left	e0e5ec	e0e5ec	333333	888888	0078d7	d32f2f
+minimal	Minimal Dark	design	left	000000	000000	ffffff	8a8a8a	ffffff	ffffff
+gruvbox	Gruvbox	design	left	282828	3c3836	ebdbb2	a89984	fabd2f	fb4934
+nord	Nord (Ártico)	design	left	2e3440	3b4252	eceff4	d8dee9	88c0d0	bf616a
+kawaii	Kawaii Pop	design	left	ffe4e1	fff0f5	3f3540	765d6d	c8166f	a12f9d
+dracula	Dracula Dark	design	left	282a36	44475a	f8f8f2	6272a4	8be9fd	ff79c6
+blueprint	Engenharia CAD	design	left	0d47a1	0d47a1	ffffff	90caf9	ffffff	82b1ff
+arcade	Arcade 80s	design	left	0a0015	1a0033	ffffff	aaaaaa	00ffff	ff00ff
+cafe	Cozy Café	design	left	d7ccc8	efebe9	3e2723	795548	5d4037	8d6e63
+cybersec	Kali CyberSec	design	left	050a12	0a111c	e6f1ff	5e738b	00ccff	ff3366
+aero	Frutiger Aero	design	left	87ceeb	ffffff	000000	333333	0055ff	00aaff
+raiden	MGR: Jack the Ripper	games	left	05080a	0d1217	e0f0f5	666666	00e5ff	ff003c
+sam	MGR: Jetstream Sam	games	left	080000	150000	f5e0e0	666666	ff0000	ffcc00
+armstrong	MGR: Senator Armstrong	games	left	111111	1a1a1a	ffffff	666666	ff6600	333333
+tensura	Tensura (Rimuru)	anime	left	020612	0a2850	e0ffff	5e8da6	00ffcc	ffcc00
+halinhu	Halinhu	anime	left	09090b	190f28	f0f0ff	a0a0c0	d4af37	9933ff
+manga	Manga Edition	anime	left	f0f0f0	ffffff	000000	444444	000000	e60000
+synthwave	Synthwave Retrowave	design	left	090014	140028	ffffff	666666	00ffff	ff00ff
+lua	Patas da Lua	design	left	fdfbf7	ffffff	4a3f31	7d6648	8f5a2b	a4513a
+ophiuchus	Constelação Ophiuchus	design	left	020203	05050a	ffffff	666666	e6e6fa	8a2be2
+darkbrotherhood	Dark Brotherhood	games	left	050306	14080c	efe8da	a89291	d8d1c3	9d0018
+orokin	Orokin Cell	games	left	fdfaf5	ffffff	1c1c1c	666666	7f6110	a8820f
+morioh	Morioh-Cho Radio	anime	left	ffee58	f48fb1	000000	333333	311b92	f50057
+terraria	Terraria RPG	games	left	060913	0d142b	ffffff	7f8fa6	eec34b	9b59b6
+eldenring	Elden Ring	games	left	070705	18150c	f2e6c6	9f8f68	d8bd72	8c9b63
+persona5	Persona 5	games	left	030303	070707	ffffff	d9d9d9	ff1834	ffffff
+hollowknight	Hollow Knight	games	left	02070d	0c1926	eefaff	88a7b6	e8fbff	75aad2
+zelda	Zelda Ancient	games	left	06110f	061c19	ecfbff	91b8b9	3df2ff	ffb04a
+onepiece	One Piece Log Pose	anime	left	071824	0a2c3d	f4e0b8	86a8b7	5fd7ff	d4ad63
+naruto	Naruto Chakra	anime	left	160d08	301b0c	ffe3ba	b88d62	f28a2e	2e67c8
+jujutsu	Jujutsu Kaisen	anime	left	030207	10071c	f7f2ff	9d89b7	a97dff	f0edf8
+aot	Attack on Titan	anime	left	11140d	2b3222	eee4c9	9d997e	9fb56d	d9cfb4
+evangelion	Evangelion NERV	anime	left	070611	090712	efffeb	99a68f	83ff4f	ff8c22
+undertale	Undertale Battle	games	left	000000	000000	ffffff	9c9c9c	ffffff	ff2430
+fluxobug	Fluxo Bug	design	left	09090b	111115	e0e0e0	666666	00ffcc	ff0055
+portal	Portal / Aperture	games	left	dde3e5	f9faf9	1e292e	56686e	066787	b64312
+residentevil	Resident Evil / Save Room	games	right	121813	1c251f	e2eadb	9aa990	bbd5a1	e4a37a
+doom	DOOM / UAC	games	left	181919	262726	f1eeea	b6b1a7	ffd15c	ff6852
+aceattorney	Ace Attorney / Court Record	games	top	dce6ed	f8fafb	142b47	526578	174f96	a72d36
+deathnote	Death Note / Case Files	anime	left	e4e5e4	fafbf9	161818	595f5a	303d38	a92134
+dandadan	Dandadan / Occult FM	anime	left	202526	17191c	f8f6ed	bcc5b8	d6ef65	ff94bb
+artdeco	Art Deco / Grand Salon	design	left	101e1c	192d29	f1eee0	b6c4b8	d5bf80	b5d1c6
+bauhaus	Bauhaus / Form & Sound	design	left	e8edef	ffffff	171b1c	52616a	114f9d	bc302e
+hades	Hades / House of Hades	games	bottom	112522	18352f	e7ddbc	b4c1ae	cbd29a	ee7770
+metroid	Metroid / Chozo Frequency	games	left	171a1e	24252a	eef0e6	b2bebc	73d6d0	f3b44c
+animalcrossing	Animal Crossing / Island Mail	games	left	d6e8e5	f5faf6	253d36	52685f	246b5c	b74652
+castlevania	Castlevania / Nocturne	games	right	100f16	19171f	e2d4ba	b2a9b8	d2b77b	e59db2
+chainsawman	Chainsaw Man / Public Safety	anime	left	d5dad5	f4f4f1	171a18	555c54	293d35	b8292d
+dragonball	Dragon Ball / Tenkaichi	anime	left	d9e9ef	f7fbfd	193347	526e7b	176696	b84420
+bebop	Cowboy Bebop / Red Tail	anime	right	0e1013	16181b	ede5cc	b7b4a7	ded48d	ee7870
+ghibli	Studio Ghibli / Forest Station	anime	left	dbe8df	edf5ed	26433b	52695d	285c50	a64242
+interstellar	Interstellar / Endurance	cinema	left	0d1113	15191b	e9edf0	b4bbbe	e9edf0	d3b775
+cassette	Cassette Deck / Side A	design	left	bfc6c4	dedfd8	202a2b	4d5c5b	235956	9d4930
+pokedex	Pokemon / Pokedex	games	left	dce6e4	f3f6f2	24363b	52676c	216b77	a72e3b
+nier	NieR Automata / YoRHa	games	top	cbd1c9	e3e5df	353b37	5c665f	414c43	8b3945
+splatoon	Splatoon / Turf Radio	games	right	243337	172124	f5f4e8	c1ccc7	67dfd7	ffb765
+nostromo	Alien / Nostromo	cinema	bottom	151c18	242b25	e5e8d9	b6c0ae	c8d0ad	e9b568
+sonic	Sonic / Green Hill FM	games	left	d9e9f3	f5f9fd	19354c	536e80	175aba	ac3439
+discoelysium	Disco Elysium / Revachol	games	left	ccd8d8	e6ebeb	283b3f	53676b	316d70	a33f3f
+win98	Windows 98 / Desktop Radio	design	left	277e7e	d8dbd8	20252a	485459	172b7c	873a35
+megaman	Mega Man / Stage Select	games	left	c9dbe6	e1edf3	183948	4f6570	155e9a	a72e42
+silenthill	Silent Hill / Missing Signal	games	left	b9c2bc	d4d9d4	303a36	56625c	3c5b51	7f353a
+sailormoon	Sailor Moon / Moon Prism	anime	top	dce3f2	eef1f9	493958	70627c	62426e	a9325f
+akira	Akira / Neo Tokyo 2019	anime	right	d8d7d3	eeeae7	21262b	5e6568	b52330	245b65
+dune	Dune / Arrakis Archives	cinema	left	131f1e	202b2a	e6e9dc	a5b6ad	89c6c6	dcc786
+aviation	Airband / Flight Deck	design	bottom	11191c	202628	eff1df	b1beb8	b7d9ce	d6bc65
+swiss	Swiss Studio / Edition 07	design	left	dfe3de	f3f4ef	1d2526	586566	bc333d	216a70
+vinyl	Lado B / Listening Lounge	music	right	231a15	30241d	f1e6d2	c2ae93	e3a857	d9705a
+aurora	Aurora Boreal / Polar Night	mood	top	0b1320	121d2e	e5eef6	9fb3c6	5fe0b0	b590f0
+vaporwave	Plaza 1995 / Vaporwave	design	bottom	f6e3ef	fdf1f7	3b2453	6f5684	167f86	c2367a
+zen	Jardim Zen / Karesansui	mood	left	e8e2d4	f2ede2	2f3a2f	5f6a5c	4d6b45	a04f37
+drafting	Planta Tecnica / Folha A1	design	left	123a63	16467a	eef5ff	b4cbe6	ffffff	ffd36b
+noir	Noir / Chuva de Neon	cinema	left	0e0f13	17181e	ece6da	a39d92	ffb347	ff5f7a
+riso	Zine Press / Risografia	design	left	f4efe4	fbf8f1	1e2a52	4f5778	c4246c	1d5fae
+amber	Phosphor 84 / Terminal Ambar	design	left	120b02	1b1104	ffc66b	c48f3d	ffb000	ff7a1a
+abyss	Oceano Abissal / Bioluminescencia	mood	left	030b14	08182a	dff6ff	8fb6c9	3ef0e1	f26bd3
+tropicalia	Tropicalia / Verao 68	music	top	fff4d6	fffaea	203b22	55684c	1f7a3d	d2541c
+sakura	Sakura / Hanami	mood	left	f8eef0	fdf7f8	3a2a30	76606a	b23a62	5d6b8a
+desert	Deserto / Miragem	mood	right	f1e2c9	f8eedc	3d2616	7a5b40	a8431c	2f6f73
+lanhouse	LAN House / 2003	design	bottom	dfe8f3	f2f6fb	0f2a4a	45607f	1d5fb8	2f7d32
+concert	Sala de Concerto / Temporada	music	top	1c0b10	2a1118	f3e6d3	c4ab95	e2b45a	d8798a
+boombox	Boombox / Rua 88	music	left	121212	1c1c1c	f5f5f0	b5b5aa	f5d90a	ff5aa5
+polaroid	Album de Fotos / Rolo 36	design	left	e9e4da	f7f4ee	2c2a26	625d54	2f5d8a	b2452e
+mainframe	Mainframe / Cartao 80 Colunas	design	left	e8dfc8	f4eedd	26231c	5f5847	9a3412	1f5f5b
+forest	Floresta / Musgo	mood	left	101a14	17241c	e4eedf	a3b8a0	9ccc65	e0a96d
+vhs	VHS / Fita Rebobinada	cinema	left	0c0c18	141426	eef0ff	a7abc9	6ee7ff	ff6bb5
+lofiroom	Lofi / Quarto Chuvoso	music	left	1d1a2b	272338	f1e9f5	b9adc9	ffb38a	a5b4fc
+demonslayer	Demon Slayer / Corpo de Cacadores	anime	left	111a16	1a2620	eef1e8	a9b8ad	4fc99a	ef6a5a
+heroacademia	My Hero Academia / Agencia	anime	top	f3efe4	fffdf6	1d2440	4d5677	1f4fbf	c8362a
+hunterxhunter	Hunter x Hunter / Licenca	anime	rail-left	e7eee6	f8fbf6	1f2a24	4f5f55	23724a	b3392c
+alchemist	Fullmetal Alchemist / Circulo	anime	right	1d1712	2a211a	f0e4cf	c3b096	e0ac4a	e2685c
+bleach	Bleach / Sociedade das Almas	anime	left	0c0c0e	151517	f3f3f3	a9a9ad	ff8a2a	7ab4ff
+spyfamily	Spy x Family / Operacao Strix	anime	bottom	f3ead8	fbf5e8	2a2320	62564d	a2342c	2f6266
+frieren	Frieren / Diario de Viagem	anime	rail-right	edf0f4	fafbfc	2c3540	5b6673	3f6f9a	7d5aa6
+mobpsycho	Mob Psycho 100 / Medidor	anime	top	f5f2ff	ffffff	24203a	5a5478	6236c9	d23c70
+onepunch	One Punch Man / Um Soco	anime	left	fbfaf4	ffffff	1c1c1c	55555a	c8102e	1a5fa8
+tokyoghoul	Tokyo Ghoul / Anteiku	anime	right	100b0c	1a1214	efe6e6	b5a5a7	ff4d5a	a9b0b8
+haikyuu	Haikyuu / Quadra	anime	top	121a2e	1a2440	f4f6fb	aeb8d0	ff8f33	f5cf55
+gurrenlagann	Gurren Lagann / Espiral	anime	left	1a0d08	27140c	fbeee2	d0b4a2	ff6a2e	58bdff
+killlakill	Kill la Kill / Uniforme	anime	rail-left	0b0b0b	141414	f5f5f5	b0b0b0	ff2a3d	f5f5f5
+steinsgate	Steins;Gate / Divergencia	anime	left	0e0b08	17120c	f3e3cc	bba78c	ffa244	6fd3c7
+codegeass	Code Geass / Xeque	anime	right	120c1c	1c1429	efe9f7	b6a9c9	e05ad8	e8c15a
+berserk	Berserk / Marca	anime	left	100f0e	1a1816	e8e2d8	aba396	d0503f	a9a99f
+vinland	Vinland Saga / Mar do Norte	anime	top	e6ecee	f5f8f9	1f2c33	4e5f68	255a7a	a0532a
+edgerunners	Cyberpunk Edgerunners / Netrunner	anime	bottom	0d0f14	151a22	f2f7f2	a8b3b0	f6e94b	3ee6d6
+ghostshell	Ghost in the Shell / Secao 9	anime	rail-right	07120f	0d1d18	d8f5e6	8fb9a4	3de6a2	86b8ff
+violet	Violet Evergarden / Cartas	anime	left	f2ece1	fbf7ef	2d2a3a	625c70	2e4a7d	a1445a
+bocchi	Bocchi the Rock / Pedaleira	anime	right	f7dfe6	fff4f7	2a2130	655570	c1306b	2a69ab
+oshinoko	Oshi no Ko / Palco	anime	top	160d1f	22142f	fbefff	c8b2d6	ff6cbc	86dcff
+bluelock	Blue Lock / Ego	anime	rail-left	0b1730	10203f	eaf2ff	a9bbdc	4f93ff	c8f04b
+sololeveling	Solo Leveling / Sistema	anime	bottom	0a0f1f	0f1830	e8f0ff	a3b4d6	55a8ff	b585ff
+madeinabyss	Made in Abyss / Camadas	anime	top	e9e0cf	f6efe1	2b2418	62563f	8a3b1d	2c6a6a
+champloo	Samurai Champloo / Edo Beats	anime	left	f1e6d0	faf3e3	2b211a	665446	ae3a1a	265f6c
+trigun	Trigun / Planeta Areia	anime	right	f4e3c3	fbf1dc	3a1f14	6e4c3a	b0241c	1d6a86
+yuyuhakusho	Yu Yu Hakusho / Detetive	anime	rail-left	0f1a12	16261b	eef7ea	a7c0a5	62d66f	ffcf43
+lain	Serial Experiments Lain / Wired	anime	left	0b0b10	12121a	e6e3f0	a7a2bb	c9a0ff	ff7373
+kaguya	Kaguya-sama / Conselho	anime	bottom	f8eef0	fff7f8	2b1d24	66515b	b01f4b	2c5c9e
+minecraft	Minecraft / Mesa de Trabalho	games	bottom	221e19	332d26	f6f1e4	c9bea6	7fd14f	f2c84b
+souleater	Soul Eater / Academia Gotica	anime	right	141016	1f1822	f6efe3	bcaebc	ffd23f	ff5a5f
+adolla	Adolla (Fire Force) / Chama Negra	anime	rail-right	0b0b0e	16161b	f3f2f7	a8a7b4	d9d2ff	ff6b3d
+excalibur	Dark Excalibur / Energia Void	games	top	0d1017	161b25	eef3fa	a3afc1	e0bd62	4fe3e0
+error	Fatal Error / Tela de Falha	design	rail-left	0a2f8f	0c3aa8	ffffff	c6d6ff	ffe066	7fe0ff
+celeste	Celeste / Montanha	games	right	1b1530	262046	f7f1ff	bdb2dc	ff6fa5	5fd3ff
+stardew	Stardew Valley / Fazenda	games	bottom	f4e7c5	fff6de	3b2a14	6e5636	3f7f2a	b4471f
+cuphead	Cuphead / Desenho de 1930	games	top	efe3c4	f8eed4	22170c	5a4a33	b8201a	1f4e8c
+outerwilds	Outer Wilds / Observatorio	games	rail-left	0e1220	171d33	f2efe6	a9adc4	f29b38	6ad0c4
+balatro	Balatro / Mesa de Cartas	games	left	12382d	1a4a3c	fbf6ea	b9d3c6	ff6b6b	6fb6ff
+vicecity	Vice City / Praia 86	games	top	1a0f2e	24163d	fff2fb	d0b5d8	ff4fa8	3fe0e0
+halflife	Half-Life / Instalacao de Pesquisa	games	left	16140f	211e17	f4efe2	b6ab93	ff8a1f	7fc4ff
+lastofus	The Last of Us / Esporos	games	right	121612	1b211b	eef1e6	a8b3a0	9ccc65	e0a35a
+godofwar	God of War / Runas Nordicas	games	top	141a1f	1d252c	f1f4f6	a9b6c0	ff6a55	7fc6e8
+finalfantasy	Final Fantasy / Janela de Menu	games	rail-right	0a0f3c	16206b	ffffff	c3cbf5	ffd84d	7fe3ff
+tetris	Tetris / Linhas	games	bottom	0d0d14	171724	f5f5ff	adadc8	33d1ff	ffd23f
+pacman	Pac-Man / Labirinto	games	rail-left	000010	07072a	ffffff	b8b8e6	ffe14d	ff6fb1
+streetfighter	Street Fighter / Versus	games	top	1a0d0a	26140f	fff4e8	d4b9a5	ffb020	ff5a48
+kirby	Kirby / Terra dos Sonhos	games	left	ffeef5	fff8fb	3a1630	6e4a63	c42a6e	2d6fd1
+genshin	Genshin / Continente	games	right	141a2c	1d2540	f6f1e3	b6b7c9	e7c77c	6fd3e6
+rezero	Re Zero / Ciclo de Retorno	anime	left	120f1a	1c1727	f4f0fb	b3a9c6	8fb7ff	d27ae0
+konosuba	Konosuba / Guilda	anime	top	eef4ff	fbfdff	1b2340	4c5678	2f5fd0	c23a6b
+drstone	Dr. Stone / Laboratorio de Pedra	anime	bottom	141815	1e2420	eef3ec	a8b4a9	7ee081	c9a4ff
+blackclover	Black Clover / Grimorio	anime	rail-right	0f1110	181b19	f1f3ef	a7aea7	5ed38a	e4c25b
+fairytail	Fairy Tail / Guilda das Fadas	anime	right	1a0f12	26171b	fff1ee	d2b0aa	ff7a45	ffd166
+sao	Sword Art Online / Interface	anime	rail-left	e9edf2	f8fafc	1a2230	4d5869	b85d00	2a6fd6
+kiminonawa	Your Name / Cometa	anime	top	121a3a	1b2550	f6f2ff	b9bfe0	ff9ec0	8fd6ff
+gintama	Gintama / Faz-Tudo	anime	left	f3f1ec	fdfcf9	1e1f24	55565e	1f6fb8	b0233b
+inuyasha	Inuyasha / Era Feudal	anime	right	1a0f0f	261616	fbefe6	d0b1a4	e8504a	e9e2c9
+parasyte	Parasyte / Hospedeiro	anime	bottom	0f1214	181c1f	eef2f4	a6b0b6	ff5c5c	9fe3ff
+neverland	The Promised Neverland / Orfanato	anime	rail-left	eef1ea	fbfcf8	1e2a22	4f5e54	2c6b45	a8322a
+kakegurui	Kakegurui / Mesa de Aposta	anime	left	1a0b0f	260f16	fff0f2	d6aab3	ff3d5e	f5d76e
+dungeonmeshi	Dungeon Meshi / Receitas	anime	right	f2e8d5	fbf5e8	2b2014	61523e	a2431b	2f6c3a
+cardcaptor	Cardcaptor Sakura / Cartas	anime	top	fff0f6	fffafc	3a1530	6f4864	c2185b	6a3fb5
+yugioh	Yu-Gi-Oh / Duelo	anime	top	151020	201831	f8f2e4	bcb0c9	e8b84a	b06cff
+deltarune	Deltarune / Mundo Sombrio	games	left	0b0b12	14141f	ffffff	b4b4cc	36d1ff	ff5ec4
+okami	Okami / Pincel Celestial	games	left	f2ede0	fbf8ef	1d1a17	56504a	b8282b	2f5d8a
+journey	Journey / Deserto	games	top	2a1610	3a2016	fff2e2	e0bfa2	ffb35c	ff7a6b
+sekiro	Sekiro / Postura	games	right	121010	1c1818	f3eee6	b4aba0	e2553f	e8c46a
+bloodborne	Bloodborne / Cidade Gotica	games	right	0e0c10	18141a	f1ebe4	b2a8a4	d94a4a	c9b37a
+masseffect	Mass Effect / Ponte da Nave	games	rail-left	0a0f18	121a28	eef4fb	a6b4c8	ff8f3d	57c7ff
+halo	Halo / Anel	games	left	0d1210	161d1a	eef4ef	a8b8ae	8fd16a	5cc8ff
+overwatch	Overwatch / Arena	games	top	eef1f6	fbfcfe	1b2230	4b5568	c95c00	2a64c9
+amongus	Among Us / Nave	games	right	141824	1d2333	f1f4fa	aab2c5	ff5a5a	6be0ff
+valorant	Valorant / Agente	games	top	f1ece3	fbf8f2	1a1d24	50545e	d33a45	1f5f6b
+league	League of Legends / Rift	games	left	0b1218	121c24	f0e9d8	b4ac98	d8b15a	3fb3c9
+fnaf	Five Nights / Turno da Noite	games	rail-right	0b0c0a	141512	eae8df	a8a596	e6c84a	ff5d4d
+mariokart	Kart / Grande Premio	games	bottom	f4f6fb	ffffff	1a1e2a	4c5366	d92a2a	1f63d1
+rocketleague	Rocket League / Estadio	games	top	0c1524	132036	eef4ff	a8b6d0	ff8a2a	3ea0ff
+katamari	Katamari / Bola Colorida	games	left	fff4e0	fffbf2	2a1f14	665542	d23a7a	2a7a3a
+hellsing	Hellsing / Organizacao	anime	right	0d0a0b	171214	f4ece8	b8a6a2	e0303f	d9c27a
+toradora	Toradora / Sala de Aula	anime	left	fff5ec	fffbf7	2c1f1a	66534a	c4473a	2f63b5
+slamdunk	Slam Dunk / Quadra	anime	top	1a0f0a	26170f	fff3ea	d2b5a2	ff7a2f	ff4b5c
+initiald	Initial D / Serra	anime	left	0c0d10	15171c	f1f3f6	a8adb8	ffd13d	ff5a3d
+noragami	Noragami / Santuario	anime	rail-left	eef3f8	fbfdff	18222f	4a5668	2a66b8	b8323a
+mononoke	Mononoke / Papel Antigo	anime	right	efe4cc	f8f0dc	231a12	5c4c38	a8322a	2a5f6b
+dorohedoro	Dorohedoro / Hole	anime	bottom	14130f	1e1c17	efebe0	aea793	9fd15a	ff6a4a
+jigokuraku	Hells Paradise / Ilha	anime	left	121512	1b201b	f2f1ea	b0b3a5	ff7fae	8ad66f
+kaiju8	Kaiju No. 8 / Forca de Defesa	anime	top	101418	182026	eef3f6	a8b5bd	5fd6c2	ff7a3a
+beastars	Beastars / Clube de Teatro	anime	right	120e0c	1c1613	f6ede6	bcaa9c	e8a03a	d9506a
+promare	Promare / Chama Neon	anime	right	140c1a	1e1326	fff0fb	d2b2cc	ff4fae	3ff2c0
+monster	Monster / Dossie	anime	right	eef0ee	fafbfa	1c201e	4d5450	8a2a2a	2c5a7a
+erased	Erased / Inverno de 1988	anime	rail-right	121722	1b2232	f1f4fa	aab3c6	ff5b5b	8fc6ff
+mushishi	Mushishi / Floresta Viva	anime	left	0f1612	17211b	eef4ec	a7b8aa	d8f07a	7fd8c0
+nana	NANA / Show Punk	anime	top	100c0f	1a1419	fbeef6	c8a8bc	ff4f9a	e8e8e8
+subnautica	Subnautica / Oceano Alienigena	games	left	06141c	0b1f2a	e9f7fb	9fc2cc	3fe0d0	ffb347
+hotlinemiami	Hotline Miami / Neon 89	games	top	140a1c	1f0f2a	fff0fb	d6aed0	ff3fa4	3fe8ff
+katanazero	Katana Zero / Fita Rebobinada	games	rail-left	100c18	191326	f4efff	b6abcc	c27bff	4ff0d8
+persona3	Persona 3 / Hora Sombria	games	right	06101e	0c1a30	eef5ff	9eb6d6	4fb8ff	ffe066
+kingdomhearts	Kingdom Hearts / Vitral	games	top	0f1022	181a34	f4f2ff	b6b4d4	ffd23f	4fb0ff
+metalgear	Metal Gear / Codec	games	right	07100b	0d1a12	e6f7ea	98bfa2	5ff08a	ffd34a
+bioshock	BioShock / Cidade Submersa	games	left	0c1212	141d1d	f3efe2	b3ad98	e8c06a	5fc8c0
+skyrim	Skyrim / Terras Geladas	games	rail-right	121416	1b1e21	eef0f2	a8adb3	d8d0b8	7fb6d8
+witcher	The Witcher / Contrato	games	right	141210	1e1b18	f2ede4	b4ab9e	d9a441	c9d4dc
+spyro	Spyro / Reino dos Dragoes	games	top	1a0f2a	24163a	fbf3ff	cdb8de	c78bff	ffd23f
+crash	Crash / Caixas	games	bottom	1c1208	2a1b0d	fff4e6	d8bb98	ff8a1f	4fc0ff
+pikmin	Pikmin / Jardim Gigante	games	left	eef6e8	fafdf7	1c2a18	4d5d47	2f7a2a	c2342a
+hyperlight	Hyper Light Drifter / Ruinas	games	rail-left	140f1e	1e172c	fbf2ff	c4b4d4	ff5fa8	4ff0e0
+deadcells	Dead Cells / Ilha Prisao	games	left	0e1014	16191f	eef1f5	a6adb8	ff8a3a	5ff0c0
+reddead	Red Dead / Faroeste	games	left	1a120c	261a12	f6ebdc	c9b49c	d9442f	e0b45a
+gundam	Gundam / Hangar	anime	top	eef1f6	fbfcfe	182032	4a5468	2856c4	c8282e
+macross	Macross / Idol no Espaco	anime	rail-right	0c1020	141a32	f3f5ff	aab3d4	ff5fa0	5fd0ff
+devilman	Devilman Crybaby / Pista	anime	right	0c0a0c	161214	f6eeee	b8a8aa	ff3a46	f0f0f0
+perfectblue	Perfect Blue / Reflexo	anime	top	0c1426	132038	f1f5ff	a9b7d6	7fb2ff	ff6f9a
+paprika	Paprika / Desfile dos Sonhos	anime	right	1a0f14	26161e	fff1f6	d8b2c4	ff5a7a	ffd23f
+redline	Redline / Corrida	anime	top	140e08	20160c	fff6e8	d8c0a0	ffd02f	ff4a3a
+blueperiod	Blue Period / Atelie	anime	left	eef3fa	fbfdff	152238	475672	1f5fc0	c0402e
+sangatsu	March Comes in Like a Lion / Shogi	anime	left	f5eee0	fcf8ef	24201a	5a5246	2a5f8a	b8402e
+ouran	Ouran / Clube dos Anfitrioes	anime	right	fff0f4	fffafb	3a1426	6e4558	c2185b	6a3fb5
+fruitsbasket	Fruits Basket / Jardim	anime	bottom	fff6ea	fffbf5	2e2014	665240	b8481f	2f7a4a
+ranma	Ranma / Dojo	anime	top	f6efe6	fdf9f3	1e1814	544a42	c0282e	1f5aa8
+clannad	Clannad / Cidade Pequena	anime	rail-left	f6f0f6	fdfafd	2a1e2c	5e5062	a83a7a	2f6aa8
+akame	Akame ga Kill / Noite Vermelha	anime	left	120a0c	1c1114	f8eef0	bea8ac	ff3d4f	d8c08a
+zom100	Zom 100 / Lista de Desejos	anime	top	120f1e	1c172c	fbf6ff	c4b8d8	ff4fd0	5fff9a
+spicewolf	Spice and Wolf / Rota Comercial	anime	right	1a140c	241c12	f8efe0	ccb898	e8b44a	c86a3a
+deathstranding	Death Stranding / Entrega	games	right	0c1014	151b21	eef3f6	9fb0bb	e8c55a	7fb6d9
+control	Control / Casa Antiga	games	left	0d0d0d	161616	f2f2f2	a6a6a6	ff3b3f	ffffff
+limbo	Limbo / Floresta Muda	games	bottom	d9d9d4	ecece8	121212	4a4a48	2b2b2b	5c5c5c
+cultlamb	Cult of the Lamb / Sermao	games	left	1a0d12	26131a	fbe9df	c79a9f	ff5a5f	f2c14e
+hifirush	Hi-Fi Rush / Batida	games	top	11132a	1b1e3d	ffffff	b9bde6	ffd400	ff4fa3
+ori	Ori / Floresta de Luz	games	right	071420	0d2033	eaf6ff	9cc0d6	7fe3ff	ffd27a
+seaofthieves	Sea of Thieves / Mar Aberto	games	left	0b1d24	12303a	f4ecd8	b3c2bd	3fd0b6	e8b04a
+mirrorsedge	Mirrors Edge / Telhados	games	top	f4f5f7	ffffff	141414	5a5f66	d62828	1d6fd6
+tsushima	Ghost of Tsushima / Vento	games	right	14110f	1e1a17	f4ece0	b4a796	d8c27a	e05b57
+darksouls	Dark Souls / Fogueira	games	left	0d0c0b	171513	ece4d6	a59c8c	f08a3a	c9b57a
+layton	Professor Layton / Enigma	games	top	f3e6cc	fbf3e2	2a1d12	6b5440	a8431c	1f6b74
+monsterhunter	Monster Hunter / Cacada	games	rail-left	151612	20221b	f1eedf	aaa892	d6a23c	86b85a
+fallguys	Fall Guys / Rodada Final	games	bottom	fff3fb	ffffff	2b1840	6c5585	e0329a	2c7be0
+obradinn	Obra Dinn / Diario de Bordo	games	left	e8e2c8	f3eed8	1b1a14	4d4a3a	2e2b20	5a5540
+inscryption	Inscryption / Cabana	games	right	120e0a	1c1611	efe3cf	ab9a82	d9a441	e06a56
+psychopass	Psycho-Pass / Coeficiente	anime	rail-right	071216	0d1d23	e6faff	93b8c2	2fe0ff	7dff9a
+durarara	Durarara / Ikebukuro	anime	top	0d0f17	151826	f0f2ff	a3a8c7	f5d742	5bd1ff
+baccano	Baccano / Expresso 1931	anime	left	17120c	221a12	f5ead6	b6a585	e0b45a	e27a5c
+haruhi	Haruhi / Brigada SOS	anime	right	fff8e6	ffffff	261a0e	6e5a40	d9480f	2b6fd1
+kon	K-On / Cha da Tarde	anime	left	fdf6ef	ffffff	2a2026	6d5f66	d6336c	2f80c4
+shigatsu	Your Lie in April / Partitura	anime	left	f6f8fc	ffffff	1c2233	5a6278	2e5fd0	d94f7a
+koenokatachi	A Silent Voice / Ponte	anime	bottom	eef5f7	fbfeff	1a2a30	556a72	2f8f9d	c75a3f
+wolfchildren	Wolf Children / Montanha	anime	right	f2f6ec	fbfdf7	1f2a18	566048	3f7d2a	5876b8
+akudama	Akudama Drive / Neon	anime	top	0d0716	180d26	fbefff	bba3cc	ff3fd4	3ff2ff
+oddtaxi	Odd Taxi / Corrida	anime	top	f4f1e6	fffdf4	1d1d1d	5a574e	a87700	2c6e49
+sk8	SK8 / Rampa	anime	left	101423	191f36	f3f6ff	a6aed0	ff7a1a	4fd1ff
+yurionice	Yuri on Ice / Pista	anime	right	eef4fb	ffffff	14233a	4f6079	2a6fd6	c43d6e
+ippo	Hajime no Ippo / Ringue	anime	top	141210	1f1b18	f6efe6	b0a698	ff4d4d	4b9ff0
+deathparade	Death Parade / Quindecim	anime	left	0c0c10	16161c	f0eff5	a3a2b0	b9a3ff	e8c27a
+bungo	Bungo Stray Dogs / Agencia	anime	right	14161c	1d2029	f1efe8	a8a69c	e0b252	6fa3d8

@@ -128,7 +128,7 @@ fn xenta_name(model: u8) -> &'static str {
         0x55 => "Attack Shark X11",
         0xBE => "Attack Shark X11 Pro",
         0xE5 => "Attack Shark V3 Pro",
-        _ => "Mouse sem fio",
+        _ => tr!("Mouse sem fio", "Wireless mouse"),
     }
 }
 
@@ -142,8 +142,12 @@ fn keep_last(old: &Snap, new: &mut Snap) {
         let Some(o) = old.devices.iter().find(|o| o.id == d.id && o.source == RECEIVER && o.pct.is_some()) else {
             continue;
         };
-        let at = old.at.map_or_else(String::new, |t| t.format(" às %H:%M").to_string());
-        d.reason = if o.reason.is_empty() { format!("mouse parado; última leitura{at}") } else { o.reason.clone() };
+        let at = old.at.map_or_else(String::new, |t| t.format(tr!(" às %H:%M", " at %H:%M")).to_string());
+        d.reason = if o.reason.is_empty() {
+            trf!("mouse parado; última leitura{at}", "mouse idle; last reading{at}")
+        } else {
+            o.reason.clone()
+        };
         (d.name, d.pct) = (o.name.clone(), o.pct);
     }
 }
@@ -171,7 +175,8 @@ pub fn parse_headsetcontrol(json: &str) -> Vec<Device> {
                 charging: Some(status == "BATTERY_CHARGING"),
                 source: "HeadsetControl",
                 reason: if pct.is_none() {
-                    "HeadsetControl não conseguiu ler a bateria".into()
+                    tr!("HeadsetControl não conseguiu ler a bateria", "HeadsetControl could not read the battery")
+                        .into()
                 } else {
                     String::new()
                 },
@@ -324,13 +329,22 @@ unsafe fn read_soc(h: HANDLE, pre: PHIDP_PREPARSED_DATA, caps: &HIDP_CAPS) -> (O
                 }
             };
             if ok == 0 {
-                note = format!("uso 0x{:X}:0x{usage:X} existe mas GET_REPORT falhou", c.UsagePage);
+                note = trf!(
+                    "uso 0x{:X}:0x{usage:X} existe mas GET_REPORT falhou",
+                    "usage 0x{:X}:0x{usage:X} exists but GET_REPORT failed",
+                    c.UsagePage
+                );
                 continue;
             }
             match decode_soc(&buf, c.ReportID, c.BitSize, i64::from(c.LogicalMin), i64::from(c.LogicalMax)) {
                 Some(p) => return (Some(p), String::new()),
                 None => {
-                    note = format!("uso 0x{:X}:0x{usage:X} com layout não suportado ({} bits)", c.UsagePage, c.BitSize)
+                    note = trf!(
+                        "uso 0x{:X}:0x{usage:X} com layout não suportado ({} bits)",
+                        "usage 0x{:X}:0x{usage:X} with an unsupported layout ({} bits)",
+                        c.UsagePage,
+                        c.BitSize
+                    )
                 }
             }
         }
@@ -420,14 +434,18 @@ fn listen_xenta(path: &[u16], raw: &mut Vec<String>) -> Result<XentaFrame, Strin
             FILE_FLAG_OVERLAPPED,
             None,
         )
-        .map_err(|e| format!("não consegui abrir o receptor: {}", e.message()))?;
+        .map_err(|e| trf!("não consegui abrir o receptor: {}", "could not open the receiver: {}", e.message()))?;
         let Ok(ev) = CreateEventW(None, true, false, None) else {
             let _ = CloseHandle(h);
-            return Err("sem evento do Windows".into());
+            return Err(tr!("sem evento do Windows", "no Windows event").into());
         };
         let end = Instant::now() + Duration::from_secs(7);
         let mut last = None;
-        let mut out = Err("o mouse não está transmitindo (desligado ou dormindo)".to_string());
+        let mut out = Err(tr!(
+            "o mouse não está transmitindo (desligado ou dormindo)",
+            "the mouse is not transmitting (off or asleep)"
+        )
+        .to_string());
         loop {
             let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
             if left == 0 {
@@ -440,7 +458,7 @@ fn listen_xenta(path: &[u16], raw: &mut Vec<String>) -> Result<XentaFrame, Strin
             if let Err(e) = started
                 && e.code() != windows::Win32::Foundation::ERROR_IO_PENDING.to_hresult()
             {
-                out = Err(format!("falha ao ler o receptor: {}", e.message()));
+                out = Err(trf!("falha ao ler o receptor: {}", "could not read the receiver: {}", e.message()));
                 break;
             }
             if WaitForSingleObject(ev, left) != WAIT_OBJECT_0 {
@@ -486,7 +504,7 @@ fn run_helper(exe: &std::path::Path) -> Result<Vec<Device>, String> {
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn()
         .map_err(|e| e.to_string())?;
-    let mut out = child.stdout.take().ok_or("sem stdout")?;
+    let mut out = child.stdout.take().ok_or(tr!("sem stdout", "no stdout"))?;
     let reader = thread::spawn(move || {
         let mut s = String::new();
         let _ = std::io::Read::read_to_string(&mut out, &mut s);
@@ -496,7 +514,7 @@ fn run_helper(exe: &std::path::Path) -> Result<Vec<Device>, String> {
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
         if Instant::now() > end {
             let _ = child.kill();
-            return Err("tempo esgotado".into());
+            return Err(tr!("tempo esgotado", "timed out").into());
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -511,15 +529,17 @@ fn vp(v: u16, p: u16) -> String {
 
 pub fn gather() -> Snap {
     let (l1, l2) = (layer1(), layer2());
-    let mut diag = vec![format!(
+    let mut diag = vec![trf!(
         "Camada 1 (propriedade de bateria do Windows): {} dispositivos de classes relevantes, {} com leitura",
+        "Layer 1 (Windows battery property): {} devices of relevant classes, {} with a reading",
         l1.len(),
         l1.iter().filter(|d| d.battery.is_some()).count()
     )];
     let mut devices: Vec<Device> = Vec::new();
     for d in &l1 {
-        diag.push(format!(
+        diag.push(trf!(
             "  [{}] {} ({}) bateria={}",
+            "  [{}] {} ({}) battery={}",
             d.class,
             d.name,
             d.instance,
@@ -537,7 +557,11 @@ pub fn gather() -> Snap {
             });
         }
     }
-    diag.push(format!("Camada 2 (HID padrão 0x84/0x85): {} interfaces HID", l2.len()));
+    diag.push(trf!(
+        "Camada 2 (HID padrão 0x84/0x85): {} interfaces HID",
+        "Layer 2 (standard HID 0x84/0x85): {} HID interfaces",
+        l2.len()
+    ));
     let mut groups: Vec<(u16, u16)> = Vec::new();
     for h in &l2 {
         diag.push(format!(
@@ -578,7 +602,11 @@ pub fn gather() -> Snap {
         if let Some(x) = ifs.iter().find(|h| is_xenta(h)) {
             let mut raw = Vec::new();
             let got = listen_xenta(&x.path, &mut raw);
-            diag.push(format!("  {id} receptor Xenta, só escuta: [{}] -> {got:?}", raw.join(" | ")));
+            diag.push(trf!(
+                "  {id} receptor Xenta, só escuta: [{}] -> {got:?}",
+                "  {id} Xenta receiver, listening only: [{}] -> {got:?}",
+                raw.join(" | ")
+            ));
             let (name, pct, charging, reason) = match got {
                 Ok(f) => (xenta_name(f.model).to_string(), Some(f.pct), Some(f.charging), String::new()),
                 Err(e) => (if name.is_empty() { format!("Mouse {id}") } else { name }, None, None, e),
@@ -591,16 +619,17 @@ pub fn gather() -> Snap {
                 id,
                 pct: Some(p),
                 charging: None,
-                source: "HID padrão",
+                source: tr!("HID padrão", "standard HID"),
                 reason: String::new(),
             });
         } else if role != Role::Other {
             let why = if (vid, pid) == (0x040B, 0x0897) {
-                "o receptor USB deste headset não repassa a bateria ao PC; o nível só chega ao Windows por Bluetooth"
+                tr!("o receptor USB deste headset não repassa a bateria ao PC; o nível só chega ao Windows por Bluetooth", "this headset's USB receiver does not pass the battery on to the PC; the level only reaches Windows over Bluetooth")
                     .to_string()
             } else if note.is_empty() {
-                format!(
-                    "sem relatório padrão de bateria no HID; o receptor {id} usa protocolo proprietário não documentado"
+                trf!(
+                    "sem relatório padrão de bateria no HID; o receptor {id} usa protocolo proprietário não documentado",
+                    "no standard battery report over HID; receiver {id} uses an undocumented proprietary protocol"
                 )
             } else {
                 note.to_string()
@@ -627,22 +656,31 @@ pub fn gather() -> Snap {
                 id: String::new(),
                 pct: None,
                 charging: None,
-                source: "áudio",
-                reason: "dispositivo de áudio sem propriedade de bateria".into(),
+                source: tr!("áudio", "audio"),
+                reason: tr!(
+                    "dispositivo de áudio sem propriedade de bateria",
+                    "audio device without a battery property"
+                )
+                .into(),
             });
         }
     }
     let helper = find_helper();
     diag.push(match &helper {
-        None => format!(
-            "Camada 4 (HeadsetControl): headsetcontrol.exe não encontrado no PATH nem ao lado do Deck ({HELPER_URL})"
+        None => trf!(
+            "Camada 4 (HeadsetControl): headsetcontrol.exe não encontrado no PATH nem ao lado do Deck ({HELPER_URL})",
+            "Layer 4 (HeadsetControl): headsetcontrol.exe not found in PATH or next to the Deck ({HELPER_URL})"
         ),
-        Some(p) => format!("Camada 4 (HeadsetControl): {}", p.display()),
+        Some(p) => trf!("Camada 4 (HeadsetControl): {}", "Layer 4 (HeadsetControl): {}", p.display()),
     });
     if let Some(p) = &helper {
         match run_helper(p) {
             Ok(list) => {
-                diag.push(format!("  HeadsetControl devolveu {} dispositivo(s)", list.len()));
+                diag.push(trf!(
+                    "  HeadsetControl devolveu {} dispositivo(s)",
+                    "  HeadsetControl returned {} device(s)",
+                    list.len()
+                ));
                 for hc in list.into_iter().filter(|d| d.pct.is_some()) {
                     match devices.iter_mut().find(|d| d.role == Role::Headset && d.pct.is_none()) {
                         Some(slot) => *slot = hc,
@@ -650,7 +688,7 @@ pub fn gather() -> Snap {
                     }
                 }
             }
-            Err(e) => diag.push(format!("  HeadsetControl falhou: {e}")),
+            Err(e) => diag.push(trf!("  HeadsetControl falhou: {e}", "  HeadsetControl failed: {e}")),
         }
     }
     for d in devices
@@ -658,9 +696,15 @@ pub fn gather() -> Snap {
         .filter(|d| d.role == Role::Headset && d.pct.is_none() && d.source != "HeadsetControl" && d.id != "040B:0897")
     {
         if helper.is_none() {
-            d.reason.push_str("; instale o HeadsetControl para tentar (veja o link abaixo)");
+            d.reason.push_str(tr!(
+                "; instale o HeadsetControl para tentar (veja o link abaixo)",
+                "; install HeadsetControl to try (see the link below)"
+            ));
         } else {
-            d.reason.push_str("; o HeadsetControl está instalado, mas não leu este headset");
+            d.reason.push_str(tr!(
+                "; o HeadsetControl está instalado, mas não leu este headset",
+                "; HeadsetControl is installed but did not read this headset"
+            ));
         }
     }
     Snap { ready: true, devices, diag, at: Some(chrono::Local::now()), helper_found: helper.is_some() }
@@ -748,7 +792,8 @@ fn run(
                 for d in &snap.devices {
                     let Some(p) = d.pct else { continue };
                     if let Some(t) = crossing(prev.get(&d.name).copied(), p, d.charging == Some(true)) {
-                        let msg = format!("Bateria baixa ({t}%): {} está em {p}%", d.name);
+                        let msg =
+                            trf!("Bateria baixa ({t}%): {} está em {p}%", "Low battery ({t}%): {} is at {p}%", d.name);
                         if let Err(e) = notify_rust::Notification::new().summary("Deck").body(&msg).show() {
                             crate::store::log_line(&format!("toast failed: {e}"));
                         }

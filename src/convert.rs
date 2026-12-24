@@ -27,36 +27,36 @@ const fn u(kind: Kind, factor: f64, names: &'static [&'static str]) -> Unit {
 
 /// Names are matched lowercase and without accents. Data sizes are 1024-based, like Windows shows them.
 const UNITS: &[Unit] = &[
-    u(Kind::Length, 0.001, &["mm", "milimetro", "milimetros"]),
-    u(Kind::Length, 0.01, &["cm", "centimetro", "centimetros"]),
-    u(Kind::Length, 1.0, &["m", "metro", "metros"]),
-    u(Kind::Length, 1000.0, &["km", "quilometro", "quilometros"]),
-    u(Kind::Length, 0.0254, &["pol", "polegada", "polegadas", "in", "\""]),
-    u(Kind::Length, 0.3048, &["pés", "pes", "pe", "ft"]),
-    u(Kind::Length, 0.9144, &["jardas", "jarda", "yd"]),
-    u(Kind::Length, 1609.344, &["mi", "milha", "milhas"]),
+    u(Kind::Length, 0.001, &["mm", "milimetro", "milimetros", "millimeter", "millimeters"]),
+    u(Kind::Length, 0.01, &["cm", "centimetro", "centimetros", "centimeter", "centimeters"]),
+    u(Kind::Length, 1.0, &["m", "metro", "metros", "meter", "meters"]),
+    u(Kind::Length, 1000.0, &["km", "quilometro", "quilometros", "kilometer", "kilometers"]),
+    u(Kind::Length, 0.0254, &["pol", "polegada", "polegadas", "in", "inch", "inches", "\""]),
+    u(Kind::Length, 0.3048, &["pés", "pes", "pe", "ft", "foot", "feet"]),
+    u(Kind::Length, 0.9144, &["jardas", "jarda", "yd", "yard", "yards"]),
+    u(Kind::Length, 1609.344, &["mi", "milha", "milhas", "mile", "miles"]),
     u(Kind::Mass, 0.001, &["mg", "miligrama", "miligramas"]),
-    u(Kind::Mass, 1.0, &["g", "grama", "gramas"]),
+    u(Kind::Mass, 1.0, &["g", "grama", "gramas", "gram", "grams"]),
     u(Kind::Mass, 1000.0, &["kg", "quilo", "quilos", "kilo", "kilos"]),
-    u(Kind::Mass, 1_000_000.0, &["t", "tonelada", "toneladas"]),
-    u(Kind::Mass, 28.349523125, &["oz", "onca", "oncas"]),
-    u(Kind::Mass, 453.59237, &["lb", "lbs", "libra", "libras"]),
+    u(Kind::Mass, 1_000_000.0, &["t", "tonelada", "toneladas", "ton", "tons"]),
+    u(Kind::Mass, 28.349523125, &["oz", "onca", "oncas", "ounce", "ounces"]),
+    u(Kind::Mass, 453.59237, &["lb", "lbs", "libra", "libras", "pound", "pounds"]),
     u(Kind::Volume, 0.001, &["ml", "mililitro", "mililitros"]),
-    u(Kind::Volume, 1.0, &["L", "l", "litro", "litros"]),
+    u(Kind::Volume, 1.0, &["L", "l", "litro", "litros", "liter", "liters"]),
     u(Kind::Volume, 1000.0, &["m³", "m3"]),
-    u(Kind::Volume, 3.785411784, &["gal", "galao", "galoes"]),
+    u(Kind::Volume, 3.785411784, &["gal", "galao", "galoes", "gallon", "gallons"]),
     u(Kind::Speed, 1.0, &["km/h", "kmh"]),
     u(Kind::Speed, 3.6, &["m/s", "ms"]),
     u(Kind::Speed, 1.609344, &["mph"]),
-    u(Kind::Speed, 1.852, &["nós", "nos", "no"]),
+    u(Kind::Speed, 1.852, &["nós", "nos", "no", "knot", "knots"]),
     u(Kind::Area, 1.0, &["m²", "m2"]),
     u(Kind::Area, 10_000.0, &["ha", "hectare", "hectares"]),
     u(Kind::Area, 1_000_000.0, &["km²", "km2"]),
-    u(Kind::Time, 1.0, &["s", "seg", "segundo", "segundos"]),
-    u(Kind::Time, 60.0, &["min", "minuto", "minutos"]),
-    u(Kind::Time, 3600.0, &["h", "hora", "horas"]),
-    u(Kind::Time, 86_400.0, &["dias", "dia", "d"]),
-    u(Kind::Time, 604_800.0, &["semanas", "semana"]),
+    u(Kind::Time, 1.0, &["s", "seg", "segundo", "segundos", "sec", "second", "seconds"]),
+    u(Kind::Time, 60.0, &["min", "minuto", "minutos", "minute", "minutes"]),
+    u(Kind::Time, 3600.0, &["h", "hora", "horas", "hour", "hours"]),
+    u(Kind::Time, 86_400.0, &["dias", "dia", "d", "day", "days"]),
+    u(Kind::Time, 604_800.0, &["semanas", "semana", "week", "weeks"]),
     u(Kind::Data, 1.0, &["B", "b", "byte", "bytes"]),
     u(Kind::Data, 1024.0, &["KB", "kb"]),
     u(Kind::Data, 1_048_576.0, &["MB", "mb", "mega", "megas"]),
@@ -87,8 +87,25 @@ fn from_celsius(v: f64, unit: f64) -> f64 {
     }
 }
 
-/// Brazilian or plain number: "1.500,5", "1.500" (thousands), "2,5", "2.5".
+/// "1,500.5" <-> "1.500,5"
+fn swap_separators(s: &str) -> String {
+    let swap = |c| match c {
+        ',' => '.',
+        '.' => ',',
+        c => c,
+    };
+    s.chars().map(swap).collect()
+}
+
+/// Brazilian or plain number, or the English way round when that is the language: "1.500,5", "1.500" (thousands), "2,5", "2.5".
 pub fn number(s: &str) -> Option<f64> {
+    let swapped: String;
+    let s = if crate::lang::english() {
+        swapped = swap_separators(s);
+        &swapped
+    } else {
+        s
+    };
     let groups = |s: &str| {
         let mut parts = s.trim_start_matches('-').split('.');
         let first = parts.next().unwrap_or("");
@@ -106,7 +123,8 @@ pub fn number(s: &str) -> Option<f64> {
 
 /// "10 km em milhas" -> (10, "km", "milhas")
 pub fn split(text: &str) -> Option<(f64, &str, &str)> {
-    let (left, to) = [" em ", " para ", " to "].iter().find_map(|s| text.split_once(s))?;
+    let (left, to) =
+        [" em ", " para ", " to "].iter().find_map(|s| text.split_once(s)).or_else(|| text.rsplit_once(" in "))?;
     let left = left.trim();
     let end = left.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',' | '-')))?;
     Some((number(&left[..end])?, left[end..].trim(), to.trim()))
@@ -146,12 +164,22 @@ mod tests {
             ("1.500 m em km", 1.5, "km"),
             ("1.234,5 m em km", 1.2345, "km"),
             ("0.500 kg em g", 500.0, "g"),
+            ("10 miles in kilometers", 16.09344, "km"),
+            ("10 in in cm", 25.4, "cm"),
+            ("3 feet to inches", 36.0, "pol"),
         ] {
             let (v, u) = convert(text).unwrap_or_else(|| panic!("{text}"));
             assert!((v - want).abs() < 1e-5 && u == unit, "{text} = {v} {u}");
         }
         for bad in ["", "km em mi", "10 km", "10 km em kg", "10 xyz em km", "1.2.3 km em m", "tarefa ir em casa"] {
             assert_eq!(convert(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn english_numbers() {
+        for (text, want) in [("1,500.5", 1500.5), ("1,500", 1500.0), ("25.50", 25.5), ("25,50", 25.5), ("0.500", 0.5)] {
+            assert_eq!(number(&swap_separators(text)), Some(want), "{text}");
         }
     }
 

@@ -38,10 +38,10 @@ fn coin_name(code: &str) -> &'static str {
 fn coin_code(name: &str) -> Option<&'static str> {
     Some(match name {
         "real" | "reais" | "brl" | "r$" => "BRL",
-        "dolar" | "dolares" | "us$" => "USD",
+        "dolar" | "dolares" | "dollar" | "dollars" | "us$" | "$" => "USD",
         "euro" | "euros" => "EUR",
-        "libra" | "libras" => "GBP",
-        "iene" | "ienes" => "JPY",
+        "libra" | "libras" | "pound" | "pounds" => "GBP",
+        "iene" | "ienes" | "yen" => "JPY",
         "peso" | "pesos" => "ARS",
         "bitcoin" | "bitcoins" => "BTC",
         n => COINS.iter().find(|c| c.0.eq_ignore_ascii_case(n))?.0,
@@ -82,7 +82,8 @@ struct RawQuote {
 }
 
 fn parse_last(json: &str) -> Result<Vec<(String, f64, f64)>, String> {
-    let m: BTreeMap<String, RawQuote> = serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
+    let m: BTreeMap<String, RawQuote> =
+        serde_json::from_str(json).map_err(|e| trf!("resposta inválida: {e}", "invalid response: {e}"))?;
     Ok(m.into_values()
         .filter_map(|q| {
             let bid = q.bid.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
@@ -93,7 +94,8 @@ fn parse_last(json: &str) -> Result<Vec<(String, f64, f64)>, String> {
 
 /// The API sends newest first; the chart wants oldest first.
 fn parse_days(json: &str) -> Result<VecDeque<f32>, String> {
-    let v: Vec<RawQuote> = serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
+    let v: Vec<RawQuote> =
+        serde_json::from_str(json).map_err(|e| trf!("resposta inválida: {e}", "invalid response: {e}"))?;
     Ok(v.iter().rev().filter_map(|q| q.bid.parse::<f32>().ok()).filter(|v| v.is_finite()).collect())
 }
 
@@ -158,7 +160,7 @@ fn brl(v: f64) -> String {
     };
     let s = format!("{:.digits$}", v.abs());
     let (int, dec) = s.split_once('.').unwrap_or((&s, "00"));
-    format!("{}{},{dec}", if v < 0.0 { "-" } else { "" }, theme::thousands(int))
+    format!("{}{}{}{dec}", if v < 0.0 { "-" } else { "" }, theme::thousands(int), tr!(",", "."))
 }
 
 pub struct MarketState {
@@ -233,7 +235,9 @@ impl MarketState {
     }
 
     fn save(&self) -> Option<String> {
-        store::save_atomic(&self.path, &self.data).err().map(|e| format!("Falha ao salvar cotações: {e}"))
+        store::save_atomic(&self.path, &self.data)
+            .err()
+            .map(|e| trf!("Falha ao salvar cotações: {e}", "Could not save the rates: {e}"))
     }
 
     pub fn stop(&self) {
@@ -255,12 +259,12 @@ impl MarketState {
     fn status(&self) -> String {
         let when = chrono::DateTime::from_timestamp(self.data.ts, 0)
             .filter(|_| self.data.ts > 0)
-            .map(|t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string());
+            .map(|t| t.with_timezone(&chrono::Local).format(tr!("%d/%m %H:%M", "%b %-d %H:%M")).to_string());
         match (&self.err, when) {
-            (Some(_), Some(w)) => format!("sem conexão · dados de {w}"),
+            (Some(_), Some(w)) => trf!("sem conexão · dados de {w}", "no connection · data from {w}"),
             (Some(e), None) => e.clone(),
-            (None, Some(w)) => format!("atualizado {w}"),
-            (None, None) => "carregando…".into(),
+            (None, Some(w)) => trf!("atualizado {w}", "updated {w}"),
+            (None, None) => tr!("carregando…", "loading…").into(),
         }
     }
 
@@ -268,11 +272,11 @@ impl MarketState {
         let p = cx.pal;
         let mut changed = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            theme::titled_card(ui, &p, "Moedas acompanhadas", |ui| {
+            theme::titled_card(ui, &p, tr!("Moedas acompanhadas", "Followed currencies"), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (code, name) in COINS {
                         let on = self.data.codes.iter().any(|c| c == code);
-                        if ui.selectable_label(on, code).on_hover_text(name).clicked() {
+                        if ui.selectable_label(on, code).on_hover_text(crate::lang::named(name)).clicked() {
                             if on {
                                 self.data.codes.retain(|c| c != code);
                             } else {
@@ -283,10 +287,18 @@ impl MarketState {
                     }
                 });
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.busy, egui::Button::new("Atualizar")).clicked() {
+                    if ui.add_enabled(!self.busy, egui::Button::new(tr!("Atualizar", "Refresh"))).clicked() {
                         self.refresh();
                     }
-                    theme::caption(ui, &p, format!("{} · fonte: AwesomeAPI, a cada 10 min", self.status()));
+                    theme::caption(
+                        ui,
+                        &p,
+                        trf!(
+                            "{} · fonte: AwesomeAPI, a cada 10 min",
+                            "{} · source: AwesomeAPI, every 10 min",
+                            self.status()
+                        ),
+                    );
                 });
             });
             ui.add_space(4.0);
@@ -296,16 +308,21 @@ impl MarketState {
             for row in codes.chunks(3) {
                 ui.columns(3, |c| {
                     for (ui, code) in c.iter_mut().zip(row) {
-                        theme::titled_card(ui, &p, &format!("{} · {code}", coin_name(code)), |ui| {
-                            let Some(q) = self.data.quotes.get(code).filter(|q| q.bid > 0.0) else {
-                                theme::caption(ui, &p, "sem dados ainda");
-                                return;
-                            };
-                            ui.label(theme::big(format!("R$ {}", brl(q.bid)), 30.0, p.text));
-                            change(ui, &p, q.pct);
-                            days_chart(ui, &p, &q.days, 56.0);
-                            theme::caption(ui, &p, "últimos 30 dias");
-                        });
+                        theme::titled_card(
+                            ui,
+                            &p,
+                            &format!("{} · {code}", crate::lang::named(coin_name(code))),
+                            |ui| {
+                                let Some(q) = self.data.quotes.get(code).filter(|q| q.bid > 0.0) else {
+                                    theme::caption(ui, &p, tr!("sem dados ainda", "no data yet"));
+                                    return;
+                                };
+                                ui.label(theme::big(format!("R$ {}", brl(q.bid)), 30.0, p.text));
+                                change(ui, &p, q.pct);
+                                days_chart(ui, &p, &q.days, 56.0);
+                                theme::caption(ui, &p, tr!("últimos 30 dias", "last 30 days"));
+                            },
+                        );
                     }
                 });
                 ui.add_space(4.0);
@@ -318,7 +335,7 @@ impl MarketState {
     }
 
     fn converter(&mut self, ui: &mut Ui, p: &Palette) {
-        theme::titled_card(ui, p, "Conversor", |ui| {
+        theme::titled_card(ui, p, tr!("Conversor", "Converter"), |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.amount).desired_width(110.0));
                 let known: Vec<&String> =
@@ -333,17 +350,21 @@ impl MarketState {
                         ui.selectable_value(&mut self.conv, c.clone(), c);
                     }
                 });
-                let dir = if self.to_brl { "para reais" } else { "de reais para a moeda" };
-                if ui.button(dir).on_hover_text("Inverter").clicked() {
+                let dir = if self.to_brl {
+                    tr!("para reais", "to reais")
+                } else {
+                    tr!("de reais para a moeda", "from reais to the currency")
+                };
+                if ui.button(dir).on_hover_text(tr!("Inverter", "Swap")).clicked() {
                     self.to_brl = !self.to_brl;
                 }
                 let bid = self.data.quotes.get(&self.conv).map_or(0.0, |q| q.bid);
-                let amount = self.amount.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite());
+                let amount = crate::convert::number(self.amount.trim()).filter(|v| v.is_finite());
                 let text = match amount {
                     Some(a) if bid > 0.0 && self.to_brl => format!("R$ {}", brl(a * bid)),
                     Some(a) if bid > 0.0 => format!("{} {}", self.conv, brl(a / bid)),
-                    Some(_) => "sem cotação".into(),
-                    None => "valor inválido".into(),
+                    Some(_) => tr!("sem cotação", "no rate").into(),
+                    None => tr!("valor inválido", "invalid amount").into(),
                 };
                 ui.label(RichText::new(text).size(20.0).color(p.text));
             });
@@ -351,9 +372,9 @@ impl MarketState {
     }
 
     pub fn home_card(&self, ui: &mut Ui, p: &Palette) {
-        theme::titled_card(ui, p, "Cotações", |ui| {
+        theme::titled_card(ui, p, tr!("Cotações", "Rates"), |ui| {
             if self.data.codes.is_empty() {
-                theme::caption(ui, p, "escolha moedas na aba Cotações");
+                theme::caption(ui, p, tr!("escolha moedas na aba Cotações", "choose currencies in the Rates tab"));
             }
             for code in self.data.codes.iter().take(4) {
                 let Some(q) = self.data.quotes.get(code).filter(|q| q.bid > 0.0) else { continue };
@@ -375,7 +396,7 @@ fn change(ui: &mut Ui, p: &Palette, pct: f64) {
         let (rect, _) = ui.allocate_exact_size(vec2(10.0, 14.0), egui::Sense::hover());
         let icon = if pct < 0.0 { Icon::Down } else { Icon::Up };
         theme::draw_icon(ui.painter(), rect.center(), 5.0, icon, p.ok);
-        ui.label(RichText::new(format!("{:.2}%", pct.abs()).replace('.', ",")).small().color(p.ok));
+        ui.label(RichText::new(crate::lang::decimal(format!("{:.2}%", pct.abs()))).small().color(p.ok));
     });
 }
 

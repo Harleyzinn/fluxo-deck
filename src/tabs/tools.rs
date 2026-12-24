@@ -107,13 +107,13 @@ impl ToolsState {
 
     fn save_cfg(&mut self) {
         if let Err(e) = store::save_atomic(&self.cfg_path, &self.cfg) {
-            self.msg = Some(format!("Falha ao salvar: {e}"));
+            self.msg = Some(trf!("Falha ao salvar: {e}", "Could not save: {e}"));
         }
     }
 
     fn save_launchers(&mut self) {
         if let Err(e) = store::save_atomic(&self.launch_path, &self.launchers) {
-            self.msg = Some(format!("Falha ao salvar atalhos: {e}"));
+            self.msg = Some(trf!("Falha ao salvar atalhos: {e}", "Could not save the shortcuts: {e}"));
         }
     }
 
@@ -121,10 +121,10 @@ impl ToolsState {
         let p = cx.pal;
         ui.horizontal(|ui| {
             for (s, name) in [
-                (Section::Launchers, "Atalhos"),
-                (Section::Clipboard, "Área de transferência"),
-                (Section::Ping, "Latência"),
-                (Section::Speed, "Velocidade"),
+                (Section::Launchers, tr!("Atalhos", "Shortcuts")),
+                (Section::Clipboard, tr!("Área de transferência", "Clipboard")),
+                (Section::Ping, tr!("Latência", "Latency")),
+                (Section::Speed, tr!("Velocidade", "Speed")),
                 (Section::Qr, "QR code"),
             ] {
                 ui.selectable_value(&mut self.section, s, name);
@@ -151,41 +151,68 @@ impl ToolsState {
 
     // ---------------------------------------------------------------- launchers
     fn launchers_ui(&mut self, ui: &mut Ui, p: &Palette) {
-        theme::titled_card(ui, p, if self.editing.is_some() { "Editar atalho" } else { "Novo atalho" }, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.edit.name).hint_text("Nome").desired_width(140.0));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.edit.target)
-                        .hint_text("Arquivo, pasta, URL ou programa")
-                        .desired_width((ui.available_width() - 260.0).max(120.0)),
-                );
-                ui.checkbox(&mut self.edit.admin, "Administrador");
-                let ok = !self.edit.name.trim().is_empty() && !self.edit.target.trim().is_empty();
-                if ui
-                    .add_enabled(ok, egui::Button::new(if self.editing.is_some() { "Salvar" } else { "Adicionar" }))
-                    .clicked()
-                {
-                    let l = Launcher {
-                        name: self.edit.name.trim().into(),
-                        target: self.edit.target.trim().into(),
-                        admin: self.edit.admin,
-                    };
-                    match self.editing.take() {
-                        Some(i) if i < self.launchers.items.len() => self.launchers.items[i] = l,
-                        _ => self.launchers.items.push(l),
+        theme::titled_card(
+            ui,
+            p,
+            if self.editing.is_some() {
+                tr!("Editar atalho", "Edit shortcut")
+            } else {
+                tr!("Novo atalho", "New shortcut")
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.edit.name)
+                            .hint_text(tr!("Nome", "Name"))
+                            .desired_width(140.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.edit.target)
+                            .hint_text(tr!("Arquivo, pasta, URL ou programa", "File, folder, URL or program"))
+                            .desired_width((ui.available_width() - 260.0).max(120.0)),
+                    );
+                    ui.checkbox(&mut self.edit.admin, tr!("Administrador", "Administrator"));
+                    let ok = !self.edit.name.trim().is_empty() && !self.edit.target.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            ok,
+                            egui::Button::new(if self.editing.is_some() {
+                                tr!("Salvar", "Save")
+                            } else {
+                                tr!("Adicionar", "Add")
+                            }),
+                        )
+                        .clicked()
+                    {
+                        let l = Launcher {
+                            name: self.edit.name.trim().into(),
+                            target: self.edit.target.trim().into(),
+                            admin: self.edit.admin,
+                        };
+                        match self.editing.take() {
+                            Some(i) if i < self.launchers.items.len() => self.launchers.items[i] = l,
+                            _ => self.launchers.items.push(l),
+                        }
+                        self.edit = Launcher::default();
+                        self.save_launchers();
                     }
-                    self.edit = Launcher::default();
-                    self.save_launchers();
-                }
-                if self.editing.is_some() && ui.button("Cancelar").clicked() {
-                    self.editing = None;
-                    self.edit = Launcher::default();
-                }
-            });
-        });
+                    if self.editing.is_some() && ui.button(tr!("Cancelar", "Cancel")).clicked() {
+                        self.editing = None;
+                        self.edit = Launcher::default();
+                    }
+                });
+            },
+        );
         ui.add_space(6.0);
         if self.launchers.items.is_empty() {
-            theme::caption(ui, p, "Nenhum atalho ainda. Clique com o botão direito num atalho para editar ou remover.");
+            theme::caption(
+                ui,
+                p,
+                tr!(
+                    "Nenhum atalho ainda. Clique com o botão direito num atalho para editar ou remover.",
+                    "No shortcuts yet. Right-click a shortcut to edit or remove it."
+                ),
+            );
         }
         let (mut run, mut edit, mut del) = (None, None, None);
         ui.horizontal_wrapped(|ui| {
@@ -196,11 +223,11 @@ impl ToolsState {
                     run = Some(i);
                 }
                 r.context_menu(|ui| {
-                    if ui.button("Editar").clicked() {
+                    if ui.button(tr!("Editar", "Edit")).clicked() {
                         edit = Some(i);
                         ui.close();
                     }
-                    if ui.button("Remover").clicked() {
+                    if ui.button(tr!("Remover", "Remove")).clicked() {
                         del = Some(i);
                         ui.close();
                     }
@@ -223,100 +250,120 @@ impl ToolsState {
 
     // ---------------------------------------------------------------- clipboard
     fn clipboard_ui(&mut self, ui: &mut Ui, p: &Palette) {
-        theme::titled_card(ui, p, "Histórico (últimas 50 cópias de texto)", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let mut cap = self.cfg.clip_capture;
-                if ui.checkbox(&mut cap, "Capturar").changed() {
-                    self.cfg.clip_capture = cap;
-                    self.clip.set_capture(cap);
-                    self.save_cfg();
-                }
-                let mut save = self.cfg.clip_save;
-                if ui.checkbox(&mut save, "Salvar histórico em disco").changed() {
-                    self.cfg.clip_save = save;
-                    self.clip.shared.set_save(save);
-                    self.save_cfg();
-                }
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar…").desired_width(160.0));
-                if ui.button("Limpar (mantém fixados)").clicked() {
-                    self.clip.shared.edit(|l| l.retain(|e| e.pinned));
-                }
-            });
-            theme::caption(
-                ui,
-                p,
-                "Senhas de gerenciadores (formatos marcados como sensíveis) nunca são guardadas. Imagens aparecem só como tamanho.",
-            );
-            ui.add_space(6.0);
-            let q = self.search.to_lowercase();
-            let items: Vec<(usize, Entry)> = self.clip.shared.items().into_iter().enumerate().collect();
-            let (mut pinned, mut rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|(_, e)| e.pinned);
-            pinned.append(&mut rest);
-            let (mut copy, mut toggle, mut del) = (None, None, None);
-            let mut shown = 0;
-            for (i, e) in &pinned {
-                let (text, label) = match &e.kind {
-                    Kind::Text(t) => (
-                        Some(t),
-                        t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(110).collect::<String>(),
+        theme::titled_card(
+            ui,
+            p,
+            tr!("Histórico (últimas 50 cópias de texto)", "History (last 50 text copies)"),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut cap = self.cfg.clip_capture;
+                    if ui.checkbox(&mut cap, tr!("Capturar", "Capture")).changed() {
+                        self.cfg.clip_capture = cap;
+                        self.clip.set_capture(cap);
+                        self.save_cfg();
+                    }
+                    let mut save = self.cfg.clip_save;
+                    if ui.checkbox(&mut save, tr!("Salvar histórico em disco", "Save the history to disk")).changed() {
+                        self.cfg.clip_save = save;
+                        self.clip.shared.set_save(save);
+                        self.save_cfg();
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text(tr!("Buscar…", "Search…"))
+                            .desired_width(160.0),
+                    );
+                    if ui.button(tr!("Limpar (mantém fixados)", "Clear (keeps pinned)")).clicked() {
+                        self.clip.shared.edit(|l| l.retain(|e| e.pinned));
+                    }
+                });
+                theme::caption(
+                    ui,
+                    p,
+                    tr!(
+                        "Senhas de gerenciadores (formatos marcados como sensíveis) nunca são guardadas. Imagens aparecem só como tamanho.",
+                        "Passwords from managers (formats marked as sensitive) are never kept. Images appear only as a size."
                     ),
-                    Kind::Image { w, h, .. } => (None, format!("[imagem {w}x{h}]")),
-                };
-                if !q.is_empty()
-                    && !label.to_lowercase().contains(&q)
-                    && !text.is_some_and(|t| t.to_lowercase().contains(&q))
-                {
-                    continue;
-                }
-                shown += 1;
-                ui.horizontal(|ui| {
-                    if ui.small_button(if e.pinned { "Fixado" } else { "Fixar" }).clicked() {
-                        toggle = Some(*i);
+                );
+                ui.add_space(6.0);
+                let q = self.search.to_lowercase();
+                let items: Vec<(usize, Entry)> = self.clip.shared.items().into_iter().enumerate().collect();
+                let (mut pinned, mut rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|(_, e)| e.pinned);
+                pinned.append(&mut rest);
+                let (mut copy, mut toggle, mut del) = (None, None, None);
+                let mut shown = 0;
+                for (i, e) in &pinned {
+                    let (text, label) = match &e.kind {
+                        Kind::Text(t) => (
+                            Some(t),
+                            t.lines()
+                                .find(|l| !l.trim().is_empty())
+                                .unwrap_or("")
+                                .chars()
+                                .take(110)
+                                .collect::<String>(),
+                        ),
+                        Kind::Image { w, h, .. } => (None, trf!("[imagem {w}x{h}]", "[image {w}x{h}]")),
+                    };
+                    if !q.is_empty()
+                        && !label.to_lowercase().contains(&q)
+                        && !text.is_some_and(|t| t.to_lowercase().contains(&q))
+                    {
+                        continue;
                     }
-                    theme::caption(ui, p, &e.at);
-                    let mut t = RichText::new(label);
-                    if e.pinned {
-                        t = t.strong();
-                    }
-                    if text.is_some() {
+                    shown += 1;
+                    ui.horizontal(|ui| {
                         if ui
-                            .add(egui::Label::new(t).sense(egui::Sense::click()).truncate())
-                            .on_hover_text("Clique para copiar de volta")
+                            .small_button(if e.pinned { tr!("Fixado", "Pinned") } else { tr!("Fixar", "Pin") })
                             .clicked()
                         {
-                            copy = text.cloned();
+                            toggle = Some(*i);
                         }
-                    } else {
-                        ui.label(t.color(p.muted));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button(ui, p, Icon::Trash, true).clicked() {
-                            del = Some(*i);
+                        theme::caption(ui, p, &e.at);
+                        let mut t = RichText::new(label);
+                        if e.pinned {
+                            t = t.strong();
+                        }
+                        if text.is_some() {
+                            if ui
+                                .add(egui::Label::new(t).sense(egui::Sense::click()).truncate())
+                                .on_hover_text(tr!("Clique para copiar de volta", "Click to copy it back"))
+                                .clicked()
+                            {
+                                copy = text.cloned();
+                            }
+                        } else {
+                            ui.label(t.color(p.muted));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::icon_button(ui, p, Icon::Trash, true).clicked() {
+                                del = Some(*i);
+                            }
+                        });
+                    });
+                }
+                if shown == 0 {
+                    theme::caption(ui, p, tr!("Nada aqui ainda.", "Nothing here yet."));
+                }
+                if let Some(t) = copy {
+                    ui.ctx().copy_text(t);
+                }
+                if let Some(i) = toggle {
+                    self.clip.shared.edit(|l| {
+                        if let Some(e) = l.get_mut(i) {
+                            e.pinned = !e.pinned;
                         }
                     });
-                });
-            }
-            if shown == 0 {
-                theme::caption(ui, p, "Nada aqui ainda.");
-            }
-            if let Some(t) = copy {
-                ui.ctx().copy_text(t);
-            }
-            if let Some(i) = toggle {
-                self.clip.shared.edit(|l| {
-                    if let Some(e) = l.get_mut(i) {
-                        e.pinned = !e.pinned;
-                    }
-                });
-            }
-            if let Some(i) = del {
-                self.clip.shared.edit(|l| {
-                    if i < l.len() {
-                        l.remove(i);
-                    }
-                });
-            }
-        });
+                }
+                if let Some(i) = del {
+                    self.clip.shared.edit(|l| {
+                        if i < l.len() {
+                            l.remove(i);
+                        }
+                    });
+                }
+            },
+        );
     }
 
     // ---------------------------------------------------------------- ping
@@ -324,7 +371,7 @@ impl ToolsState {
         theme::titled_card(ui, p, "Hosts", |ui| {
             ui.horizontal_wrapped(|ui| {
                 let mut on = self.cfg.ping_enabled;
-                if ui.checkbox(&mut on, "Ativo (ping a cada 2 s)").changed() {
+                if ui.checkbox(&mut on, tr!("Ativo (ping a cada 2 s)", "Active (ping every 2 s)")).changed() {
                     self.cfg.ping_enabled = on;
                     self.ping.set_enabled(on);
                     self.save_cfg();
@@ -336,15 +383,18 @@ impl ToolsState {
                         remove = Some(i);
                     }
                 }
-                let r =
-                    ui.add(egui::TextEdit::singleline(&mut self.new_host).hint_text("host ou IP").desired_width(140.0));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_host)
+                        .hint_text(tr!("host ou IP", "host or IP"))
+                        .desired_width(140.0),
+                );
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let h = self.new_host.trim().to_string();
                 let valid = !h.is_empty()
                     && h.len() < 100
                     && !h.contains(char::is_whitespace)
                     && !self.cfg.ping_hosts.contains(&h);
-                if (ui.add_enabled(valid, egui::Button::new("Adicionar")).clicked() || (enter && valid))
+                if (ui.add_enabled(valid, egui::Button::new(tr!("Adicionar", "Add"))).clicked() || (enter && valid))
                     && self.cfg.ping_hosts.len() < 8
                 {
                     self.cfg.ping_hosts.push(h);
@@ -360,7 +410,11 @@ impl ToolsState {
         ui.add_space(6.0);
         let series = self.ping.snapshot();
         if series.is_empty() {
-            theme::caption(ui, p, if self.cfg.ping_enabled { "Medindo…" } else { "Pausado." });
+            theme::caption(
+                ui,
+                p,
+                if self.cfg.ping_enabled { tr!("Medindo…", "Measuring…") } else { tr!("Pausado.", "Paused.") },
+            );
         }
         for s in &series {
             theme::titled_card(ui, p, &s.host, |ui| ping_body(ui, p, &s.samples));
@@ -371,19 +425,19 @@ impl ToolsState {
     // ---------------------------------------------------------------- speed
     fn speed_ui(&mut self, ui: &mut Ui, p: &Palette) {
         let s = self.speed.snapshot();
-        theme::titled_card(ui, p, "Velocidade da internet", |ui| {
+        theme::titled_card(ui, p, tr!("Velocidade da internet", "Internet speed"), |ui| {
             ui.horizontal(|ui| {
-                if ui.add_enabled(s.phase.is_none(), egui::Button::new("Testar agora")).clicked() {
+                if ui.add_enabled(s.phase.is_none(), egui::Button::new(tr!("Testar agora", "Test now"))).clicked() {
                     self.speed.start(ui.ctx().clone());
                 }
-                theme::caption(ui, p, s.phase.unwrap_or("leva uns 15 segundos"));
+                theme::caption(ui, p, s.phase.unwrap_or(tr!("leva uns 15 segundos", "takes about 15 seconds")));
             });
             ui.add_space(6.0);
             ui.columns(3, |c| {
                 for (ui, (name, v, unit)) in c.iter_mut().zip([
                     ("Download", s.now.down, "Mbps"),
                     ("Upload", s.now.up, "Mbps"),
-                    ("Resposta", s.now.ping, "ms"),
+                    (tr!("Resposta", "Response"), s.now.ping, "ms"),
                 ]) {
                     ui.label(RichText::new(name).color(p.muted));
                     let text = if v > 0.0 { format!("{} {unit}", speed_number(v)) } else { "–".into() };
@@ -396,8 +450,9 @@ impl ToolsState {
             theme::caption(
                 ui,
                 p,
-                format!(
+                trf!(
                     "Usa os servidores da Cloudflare e gasta até {} MB em conexões rápidas. Só roda quando você clica.",
+                    "Uses Cloudflare's servers and up to {} MB on fast connections. Only runs when you click.",
                     2 * speed::MAX_MB
                 ),
             );
@@ -406,15 +461,16 @@ impl ToolsState {
             return;
         }
         ui.add_space(6.0);
-        theme::titled_card(ui, p, "Testes anteriores", |ui| {
+        theme::titled_card(ui, p, tr!("Testes anteriores", "Previous tests"), |ui| {
             egui::Grid::new("speed_past").num_columns(4).spacing([32.0, 6.0]).show(ui, |ui| {
-                for h in ["Quando", "Download", "Upload", "Resposta"] {
+                for h in [tr!("Quando", "When"), "Download", "Upload", tr!("Resposta", "Response")] {
                     theme::caption(ui, p, h);
                 }
                 ui.end_row();
                 for o in &s.past {
-                    let when = chrono::DateTime::from_timestamp(o.ts, 0)
-                        .map(|t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string());
+                    let when = chrono::DateTime::from_timestamp(o.ts, 0).map(|t| {
+                        t.with_timezone(&chrono::Local).format(tr!("%d/%m %H:%M", "%b %-d %H:%M")).to_string()
+                    });
                     ui.label(RichText::new(when.unwrap_or_default()).color(p.muted));
                     ui.label(format!("{} Mbps", speed_number(o.down)));
                     ui.label(format!("{} Mbps", speed_number(o.up)));
@@ -435,18 +491,27 @@ impl ToolsState {
     pub fn ping_card(&self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
         self.ping.touch();
-        theme::titled_card(ui, &p, "Latência", |ui| {
+        theme::titled_card(ui, &p, tr!("Latência", "Latency"), |ui| {
             let series = self.ping.snapshot();
             if series.is_empty() {
-                theme::caption(ui, &p, if self.cfg.ping_enabled { "medindo…" } else { "pausado (aba Ferramentas)" });
+                theme::caption(
+                    ui,
+                    &p,
+                    if self.cfg.ping_enabled {
+                        tr!("medindo…", "measuring…")
+                    } else {
+                        tr!("pausado (aba Ferramentas)", "paused (Tools tab)")
+                    },
+                );
             }
             for s in series.iter().take(2) {
                 ui.horizontal(|ui| {
                     ui.label(&s.host);
                     match ping::stats(&s.samples) {
-                        Some(st) => {
-                            ui.label(RichText::new(st.last.map_or("perdido".into(), |v| format!("{v:.0} ms"))).strong())
-                        }
+                        Some(st) => ui.label(
+                            RichText::new(st.last.map_or(tr!("perdido", "lost").into(), |v| format!("{v:.0} ms")))
+                                .strong(),
+                        ),
                         None => ui.label("-"),
                     };
                 });
@@ -460,22 +525,24 @@ impl QrUi {
     fn show(&mut self, ui: &mut Ui, p: &Palette) {
         theme::titled_card(ui, p, "QR code", |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.wifi, false, "Link ou texto");
+                ui.selectable_value(&mut self.wifi, false, tr!("Link ou texto", "Link or text"));
                 ui.selectable_value(&mut self.wifi, true, "Wi-Fi");
             });
             if self.wifi {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.network).hint_text("Nome da rede").desired_width(200.0),
+                        egui::TextEdit::singleline(&mut self.network)
+                            .hint_text(tr!("Nome da rede", "Network name"))
+                            .desired_width(200.0),
                     );
-                    let hint = "Senha (vazio = rede aberta)";
+                    let hint = tr!("Senha (vazio = rede aberta)", "Password (empty = open network)");
                     let pass = egui::TextEdit::singleline(&mut self.password).password(true);
                     ui.add(pass.hint_text(hint).desired_width(220.0));
                 });
             } else {
                 ui.add(
                     egui::TextEdit::multiline(&mut self.text)
-                        .hint_text("Cole um link ou escreva um texto")
+                        .hint_text(tr!("Cole um link ou escreva um texto", "Paste a link or write some text"))
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
@@ -483,7 +550,10 @@ impl QrUi {
             theme::caption(
                 ui,
                 p,
-                "Aponte a câmera do celular para o código. Feito no seu PC; nada é enviado nem salvo.",
+                tr!(
+                    "Aponte a câmera do celular para o código. Feito no seu PC; nada é enviado nem salvo.",
+                    "Point your phone's camera at the code. Made on your PC; nothing is sent or saved."
+                ),
             );
         });
         let content = match self.wifi {
@@ -518,7 +588,7 @@ impl QrUi {
 }
 
 fn speed_number(v: f64) -> String {
-    if v < 10.0 { format!("{v:.1}").replace('.', ",") } else { format!("{v:.0}") }
+    if v < 10.0 { crate::lang::decimal(format!("{v:.1}")) } else { format!("{v:.0}") }
 }
 
 fn to_plot(s: &VecDeque<Option<f32>>) -> VecDeque<f32> {
@@ -527,17 +597,28 @@ fn to_plot(s: &VecDeque<Option<f32>>) -> VecDeque<f32> {
 
 fn ping_body(ui: &mut Ui, p: &Palette, samples: &VecDeque<Option<f32>>) {
     let Some(st) = ping::stats(samples) else {
-        theme::caption(ui, p, "medindo…");
+        theme::caption(ui, p, tr!("medindo…", "measuring…"));
         return;
     };
     ui.horizontal(|ui| {
-        ui.label(theme::big(st.last.map_or("perdido".into(), |v| format!("{v:.0} ms")), 26.0, p.text));
+        ui.label(theme::big(st.last.map_or(tr!("perdido", "lost").into(), |v| format!("{v:.0} ms")), 26.0, p.text));
         ui.vertical(|ui| {
-            theme::caption(ui, p, format!("perda {:.0}% · jitter {:.1} ms", st.loss, st.jitter));
             theme::caption(
                 ui,
                 p,
-                format!("min {:.0} · média {:.0} · máx {:.0} ms ({} amostras)", st.min, st.avg, st.max, samples.len()),
+                trf!("perda {:.0}% · jitter {:.1} ms", "loss {:.0}% · jitter {:.1} ms", st.loss, st.jitter),
+            );
+            theme::caption(
+                ui,
+                p,
+                trf!(
+                    "min {:.0} · média {:.0} · máx {:.0} ms ({} amostras)",
+                    "min {:.0} · avg {:.0} · max {:.0} ms ({} samples)",
+                    st.min,
+                    st.avg,
+                    st.max,
+                    samples.len()
+                ),
             );
         });
     });

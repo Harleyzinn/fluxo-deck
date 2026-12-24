@@ -75,26 +75,53 @@ pub fn show(ui: &mut Ui, cx: &Cx, mut d: HomeData<'_>) -> Option<Tab> {
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         if shown.is_empty() {
-            theme::caption(ui, &cx.pal, "Todos os cartões estão ocultos. Escolha quais mostrar em Config.");
+            theme::caption(
+                ui,
+                &cx.pal,
+                tr!(
+                    "Todos os cartões estão ocultos. Escolha quais mostrar em Config.",
+                    "All cards are hidden. Choose which to show in Settings."
+                ),
+            );
             return;
         }
         // each column stacks on its own, so a short card never leaves a hole beside a tall one
-        let n = ((ui.available_width() / 340.0) as usize).clamp(2, 5);
-        ui.columns(n, |cols| {
-            for (i, key) in shown.iter().enumerate() {
-                let ui = &mut cols[i % n];
-                let title = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
-                if let Some(t) = card(ui, cx, key, &mut d) {
-                    open = Some(t);
-                }
-                if title_clicked(ui, cx, title, key) {
-                    open = Some(tab_of(key));
-                    if *key == "ping" {
-                        d.tools.open_ping();
-                    }
-                }
-                ui.add_space(2.0);
+        let layout = cx.pal.look.home;
+        let mut one = |ui: &mut Ui, key: &&str| {
+            let title = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
+            if let Some(t) = card(ui, cx, key, &mut d) {
+                open = Some(t);
             }
+            if title_clicked(ui, cx, title, key) {
+                open = Some(tab_of(key));
+                if *key == "ping" {
+                    d.tools.open_ping();
+                }
+            }
+            ui.add_space(2.0);
+        };
+        let full = ui.available_width();
+        let width = if layout == "center" { full.min(1080.0) } else { full };
+        let mut rest = &shown[..];
+        if let ("wide", Some((first, others))) = (layout, shown.split_first()) {
+            one(ui, first);
+            rest = others;
+        }
+        ui.horizontal_top(|ui| {
+            ui.add_space((full - width) / 2.0);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                let (each, max) = if layout == "dense" { (285.0, 6) } else { (340.0, 5) };
+                let n = ((width / each) as usize).clamp(2, max);
+                ui.columns(n, |cols| {
+                    if layout == "stagger" {
+                        cols.iter_mut().skip(1).step_by(2).for_each(|c| c.add_space(34.0));
+                    }
+                    for (i, key) in rest.iter().enumerate() {
+                        one(&mut cols[i % n], key);
+                    }
+                });
+            });
         });
     });
     open
@@ -106,12 +133,12 @@ fn title_clicked(ui: &mut Ui, cx: &Cx, strip: egui::Rect, key: &str) -> bool {
     if r.hovered() {
         let font = egui::FontId::proportional(11.5);
         let at = strip.right_top() + vec2(-14.0, 14.0);
-        ui.painter().text(at, egui::Align2::RIGHT_TOP, "abrir", font, cx.pal.text);
+        ui.painter().text(at, egui::Align2::RIGHT_TOP, tr!("abrir", "open"), font, cx.pal.text);
     }
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-fn tab_of(key: &str) -> Tab {
+pub fn tab_of(key: &str) -> Tab {
     match key {
         "cpu" | "ram" | "net" => Tab::System,
         "clock" | "timer" => Tab::Focus,
@@ -137,11 +164,11 @@ fn card(ui: &mut Ui, cx: &Cx, key: &str, d: &mut HomeData<'_>) -> Option<Tab> {
     let p = cx.pal;
     let sys = &cx.sys;
     match key {
-        "clock" => theme::titled_card(ui, &p, "Agora", |ui| {
+        "clock" => theme::titled_card(ui, &p, tr!("Agora", "Now"), |ui| {
             ui.label(theme::big(cx.now.format("%H:%M:%S").to_string(), 52.0, p.text));
             ui.label(RichText::new(theme::fmt_date(&cx.now)).color(p.muted));
             if sys.ready {
-                theme::caption(ui, &p, format!("ligado há {}", theme::fmt_uptime(sys.uptime)));
+                theme::caption(ui, &p, trf!("ligado há {}", "up for {}", theme::fmt_uptime(sys.uptime)));
             }
         }),
         "cpu" => theme::titled_card(ui, &p, "CPU", |ui| {
@@ -154,9 +181,9 @@ fn card(ui: &mut Ui, cx: &Cx, key: &str, d: &mut HomeData<'_>) -> Option<Tab> {
             ui.label(theme::big(format!("{m:.0}%"), 40.0, p.gauge(m)));
             theme::sparkline(ui, &p, &sys.mem_hist, vec2(ui.available_width(), 40.0), p.gauge(m), Some(100.0));
         }),
-        "net" => theme::titled_card(ui, &p, "Rede", |ui| {
-            ui.label(RichText::new(format!("Baixa {}", theme::fmt_rate(sys.down))).color(p.ok).strong());
-            ui.label(RichText::new(format!("Sobe {}", theme::fmt_rate(sys.up))).color(p.accent).strong());
+        "net" => theme::titled_card(ui, &p, tr!("Rede", "Network"), |ui| {
+            ui.label(RichText::new(trf!("Baixa {}", "Down {}", theme::fmt_rate(sys.down))).color(p.ok).strong());
+            ui.label(RichText::new(trf!("Sobe {}", "Up {}", theme::fmt_rate(sys.up))).color(p.accent).strong());
             theme::sparkline(ui, &p, &sys.down_hist, vec2(ui.available_width(), 30.0), p.ok, None);
         }),
         "timer" => theme::titled_card(ui, &p, "Timer", |ui| {
@@ -167,18 +194,18 @@ fn card(ui: &mut Ui, cx: &Cx, key: &str, d: &mut HomeData<'_>) -> Option<Tab> {
                 }
                 None => {
                     ui.label(theme::big("--:--", 40.0, p.muted));
-                    theme::caption(ui, &p, "nenhum timer ativo");
+                    theme::caption(ui, &p, tr!("nenhum timer ativo", "no active timer"));
                 }
             }
             if d.focus.stopwatch_running() {
-                theme::caption(ui, &p, "cronômetro rodando");
+                theme::caption(ui, &p, tr!("cronômetro rodando", "stopwatch running"));
             }
             let today = d.focus.stats.minutes(cx.now.date_naive());
             if today > 0 {
-                theme::caption(ui, &p, format!("foco hoje: {}", super::focus::fmt_minutes(today)));
+                theme::caption(ui, &p, trf!("foco hoje: {}", "focus today: {}", super::focus::fmt_minutes(today)));
             }
         }),
-        "tasks" => theme::titled_card(ui, &p, "Tarefas abertas", |ui| {
+        "tasks" => theme::titled_card(ui, &p, tr!("Tarefas abertas", "Open tasks"), |ui| {
             let open: Vec<_> = d.notes.open_tasks().collect();
             ui.label(theme::big(open.len().to_string(), 40.0, p.text));
             for t in open.iter().take(4) {

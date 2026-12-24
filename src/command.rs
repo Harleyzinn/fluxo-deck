@@ -19,7 +19,11 @@ pub enum Action {
     Copy(String),
     /// make a random password of this length and copy it
     Password(usize),
-    Theme(usize),
+    /// id in `theme::catalog`
+    Theme(String),
+    RandomTheme,
+    /// open the gallery
+    Themes,
     LockPc,
     Shutdown(Duration),
     CancelShutdown,
@@ -43,7 +47,7 @@ const MAX_ROWS: usize = 9;
 const PASSWORD_LEN: usize = 16;
 
 /// Lowercase without Portuguese accents, so "midia" finds "Mídia".
-fn fold(s: &str) -> String {
+pub fn fold(s: &str) -> String {
     s.to_lowercase()
         .chars()
         .map(|c| match c {
@@ -91,18 +95,18 @@ fn parse_reminder(text: &str, now: NaiveDateTime) -> Option<(NaiveDateTime, Stri
     let mut words: Vec<&str> = text.split_whitespace().collect();
     let mut take = |n: usize| words.drain(..n.min(words.len())).collect::<Vec<_>>();
     let mut first = *take(1).first()?;
-    if matches!(fold(first).as_str(), "em" | "daqui") {
+    if matches!(fold(first).as_str(), "em" | "daqui" | "in") {
         first = take(1).first()?;
     }
     let mut day = None;
-    if matches!(fold(first).as_str(), "hoje" | "amanha") {
-        day = now.date().checked_add_days(Days::new(u64::from(fold(first) == "amanha")));
+    if matches!(fold(first).as_str(), "hoje" | "amanha" | "today" | "tomorrow") {
+        day = now.date().checked_add_days(Days::new(u64::from(matches!(fold(first).as_str(), "amanha" | "tomorrow"))));
         first = take(1).first()?;
     } else if first.contains('/') {
         day = Some(crate::agenda::parse_user_date(first, now.date())?);
         first = take(1).first()?;
     }
-    let at = matches!(fold(first).as_str(), "as" | "a");
+    let at = matches!(fold(first).as_str(), "as" | "a" | "at");
     if at {
         first = take(1).first()?;
     }
@@ -118,8 +122,8 @@ fn parse_reminder(text: &str, now: NaiveDateTime) -> Option<(NaiveDateTime, Stri
             let span = if first.ends_with(|c: char| c.is_ascii_digit()) {
                 let unit = *take(1).first()?;
                 let unit = match unit {
-                    "min" | "minuto" | "minutos" | "m" => "min",
-                    "h" | "hora" | "horas" => "h",
+                    "min" | "minuto" | "minutos" | "minute" | "minutes" | "m" => "min",
+                    "h" | "hora" | "horas" | "hour" | "hours" => "h",
                     _ => return None,
                 };
                 format!("{first}{unit}")
@@ -212,7 +216,7 @@ pub fn calc(src: &str) -> Option<f64> {
             std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok()
         }
     }
-    let text = src.trim().trim_start_matches('=').replace(',', ".").to_lowercase();
+    let text = src.trim().trim_start_matches('=').replace(',', tr!(".", "")).to_lowercase();
     let mut p = P { s: text.as_bytes(), i: 0, ops: 0, depth: 0 };
     let v = p.sum()?;
     (p.peek().is_none() && p.ops > 0 && v.is_finite()).then_some(v)
@@ -220,11 +224,11 @@ pub fn calc(src: &str) -> Option<f64> {
 
 fn fmt_number(v: f64) -> String {
     if v != 0.0 && (v.abs() >= 1e15 || v.abs() < 1e-6) {
-        return format!("{v:e}").replace('.', ",");
+        return crate::lang::decimal(format!("{v:e}"));
     }
     let s = format!("{v:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.replace('.', ",") }
+    if s == "-0" { "0".into() } else { crate::lang::decimal(s.into()) }
 }
 
 /// Rows for a query, best first.
@@ -234,66 +238,97 @@ fn matches(query: &str, launchers: &[String], money: &Money) -> Vec<(String, Act
     let mut out = Vec::new();
     if let Some(v) = calc(raw) {
         let r = fmt_number(v);
-        out.push((format!("= {r}   (copiar)"), Action::Copy(r)));
+        out.push((trf!("= {r}   (copiar)", "= {r}   (copy)"), Action::Copy(r)));
     }
     if let Some((v, unit)) = crate::convert::convert(&q) {
+        let unit = crate::lang::named(unit);
         let r = fmt_number(v);
-        out.push((format!("= {r} {unit}   (copiar)"), Action::Copy(r)));
+        out.push((trf!("= {r} {unit}   (copiar)", "= {r} {unit}   (copy)"), Action::Copy(r)));
     }
     if let Some((r, code)) = money(&q) {
-        out.push((format!("= {r} {code}   (copiar)"), Action::Copy(r)));
+        out.push((trf!("= {r} {code}   (copiar)", "= {r} {code}   (copy)"), Action::Copy(r)));
     }
     if let Some((word, rest)) = raw.split_once(' ') {
         let (word, rest) = (fold(word), rest.trim());
         if word == "timer"
             && let Some(d) = parse_duration(rest)
         {
-            out.push((format!("Iniciar timer de {}", theme::fmt_clock(d.as_secs())), Action::Timer(d)));
+            out.push((
+                trf!("Iniciar timer de {}", "Start a {} timer", theme::fmt_clock(d.as_secs())),
+                Action::Timer(d),
+            ));
         }
-        if word == "desligar"
+        if matches!(word.as_str(), "desligar" | "shutdown")
             && let Some(d) = parse_duration(rest)
         {
-            out.push((format!("Desligar o PC em {}", theme::fmt_clock(d.as_secs())), Action::Shutdown(d)));
+            out.push((
+                trf!("Desligar o PC em {}", "Shut down the PC in {}", theme::fmt_clock(d.as_secs())),
+                Action::Shutdown(d),
+            ));
         }
-        if word == "senha"
+        if matches!(word.as_str(), "senha" | "password")
             && let Some(n) = rest.parse().ok().filter(|n| (8..=64).contains(n))
         {
-            out.push((format!("Gerar e copiar senha de {n} caracteres"), Action::Password(n)));
+            out.push((
+                trf!("Gerar e copiar senha de {n} caracteres", "Create and copy a {n}-character password"),
+                Action::Password(n),
+            ));
         }
-        if word == "gasto"
+        if matches!(word.as_str(), "gasto" | "spend" | "spent")
             && let Some((cents, what)) = crate::tabs::money::parse_entry(rest)
         {
-            let label = format!("Lançar gasto de {} {what}", crate::tabs::money::brl(cents));
+            let label = trf!("Lançar gasto de {} {what}", "Add expense of {} {what}", crate::tabs::money::brl(cents));
             out.push((label.trim_end().to_string(), Action::Spend(cents, what)));
         }
-        if matches!(word.as_str(), "lembrar" | "lembrete")
-            && let Some((at, what)) = parse_reminder(rest, chrono::Local::now().naive_local())
+        if matches!(word.as_str(), "lembrar" | "lembrete" | "remind" | "reminder")
+            && let Some((at, what)) =
+                parse_reminder(rest.strip_prefix("me ").unwrap_or(rest), chrono::Local::now().naive_local())
         {
-            out.push((format!("Lembrar {}: {what}", at.format("%d/%m às %H:%M")), Action::Remind(at, what)));
+            out.push((
+                trf!("Lembrar {}: {what}", "Remind on {}: {what}", at.format(tr!("%d/%m às %H:%M", "%b %-d at %H:%M"))),
+                Action::Remind(at, what),
+            ));
         }
-        if matches!(word.as_str(), "nota" | "anotar") && !rest.is_empty() {
-            out.push((format!("Anotar: {rest}"), Action::Note(rest.to_string())));
+        if matches!(word.as_str(), "nota" | "anotar" | "note") && !rest.is_empty() {
+            out.push((trf!("Anotar: {rest}", "Note: {rest}"), Action::Note(rest.to_string())));
         }
         if word == "qr" && !rest.is_empty() {
-            out.push((format!("QR code de {rest}"), Action::Qr(rest.to_string())));
+            out.push((trf!("QR code de {rest}", "QR code for {rest}"), Action::Qr(rest.to_string())));
         }
-        if (word == "tarefa" || word == "+") && !rest.is_empty() {
-            out.push((format!("Nova tarefa: {rest}"), Action::AddTask(rest.to_string())));
+        if matches!(word.as_str(), "tarefa" | "task" | "+") && !rest.is_empty() {
+            out.push((trf!("Nova tarefa: {rest}", "New task: {rest}"), Action::AddTask(rest.to_string())));
         }
     }
     let all = Tab::ALL
         .into_iter()
-        .map(|t| (format!("Ir para {}", t.label()), Action::Go(t)))
+        .map(|t| (trf!("Ir para {}", "Go to {}", t.label()), Action::Go(t)))
         .chain([
-            ("Iniciar / pausar pomodoro".to_string(), Action::TogglePomodoro),
-            ("Modo relógio".to_string(), Action::ClockMode),
-            (format!("Gerar e copiar senha de {PASSWORD_LEN} caracteres"), Action::Password(PASSWORD_LEN)),
-            ("Bloquear o PC".to_string(), Action::LockPc),
-            ("Desligar o PC em 1 hora".to_string(), Action::Shutdown(Duration::from_secs(3600))),
-            ("Cancelar desligamento".to_string(), Action::CancelShutdown),
+            (tr!("Iniciar / pausar pomodoro", "Start / pause pomodoro").to_string(), Action::TogglePomodoro),
+            (tr!("Modo relógio", "Clock mode").to_string(), Action::ClockMode),
+            (
+                trf!(
+                    "Gerar e copiar senha de {PASSWORD_LEN} caracteres",
+                    "Create and copy a {PASSWORD_LEN}-character password"
+                ),
+                Action::Password(PASSWORD_LEN),
+            ),
+            (tr!("Bloquear o PC", "Lock the PC").to_string(), Action::LockPc),
+            (
+                tr!("Desligar o PC em 1 hora", "Shut down the PC in 1 hour").to_string(),
+                Action::Shutdown(Duration::from_secs(3600)),
+            ),
+            (tr!("Cancelar desligamento", "Cancel shutdown").to_string(), Action::CancelShutdown),
         ])
-        .chain(theme::THEMES.iter().enumerate().map(|(i, t)| (format!("Tema {}", t.name), Action::Theme(i))))
-        .chain(launchers.iter().enumerate().map(|(i, n)| (format!("Abrir {n}"), Action::Launch(i))));
+        .chain([
+            (tr!("Ver todos os temas", "See all themes").to_string(), Action::Themes),
+            (tr!("Sortear um tema", "Random theme").to_string(), Action::RandomTheme),
+        ])
+        .chain(
+            theme::catalog()
+                .iter()
+                .map(|t| (trf!("Tema {}", "Theme {}", crate::lang::named(t.name)), Action::Theme(t.id.clone()))),
+        )
+        .chain(launchers.iter().enumerate().map(|(i, n)| (trf!("Abrir {n}", "Open {n}"), Action::Launch(i))));
     out.extend(all.filter(|(label, _)| q.split_whitespace().all(|w| fold(label).contains(w))));
     out.truncate(MAX_ROWS);
     out
@@ -321,7 +356,10 @@ impl CommandBox {
             ui.set_width(460.0);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Buscar, 12*3, 10 km em mi, 50 usd em brl, timer 10, gasto 25 almoço")
+                    .hint_text(tr!(
+                        "Buscar, 12*3, 10 km em mi, 50 usd em brl, timer 10, gasto 25 almoço",
+                        "Search, 12*3, 10 km in mi, 50 usd in brl, timer 10, spend 25 lunch"
+                    ))
                     .desired_width(f32::INFINITY),
             );
             r.request_focus();
@@ -357,7 +395,7 @@ impl CommandBox {
                 }
             }
             if rows.is_empty() {
-                ui.label(RichText::new("Nada encontrado.").color(p.muted));
+                ui.label(RichText::new(tr!("Nada encontrado.", "Nothing found.")).color(p.muted));
             }
         });
         if picked.is_some() || modal.should_close() {
@@ -420,6 +458,8 @@ mod tests {
             ("Amanhã 9:00 médico", Some(("2026-12-24 09:00", "médico"))),
             ("amanhã às 9h30 médico", Some(("2026-12-24 09:30", "médico"))),
             ("25/12 10:00 ligar", Some(("2026-12-25 10:00", "ligar"))),
+            ("tomorrow at 9:00 doctor", Some(("2026-12-24 09:00", "doctor"))),
+            ("in 20 minutes cake", Some(("2026-12-23 14:20", "cake"))),
             ("hoje 9:00 tarde demais", None),
             ("2 pães", None),
             ("15:30", None),
@@ -489,7 +529,7 @@ mod tests {
         assert_eq!(matches("Senha 20", &l)[0].1, Action::Password(20));
         assert_eq!(matches("senha", &l)[0].1, Action::Password(16));
         assert!(matches("senha 3", &l).is_empty());
-        assert_eq!(matches("tema roxo", &l)[0].1, Action::Theme(5));
+        assert_eq!(matches("tema roxo", &l)[0].1, Action::Theme("deck5".into()));
         assert!(matches("zzzz", &l).is_empty());
     }
 }

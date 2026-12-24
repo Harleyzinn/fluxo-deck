@@ -167,6 +167,8 @@ pub struct AgendaData {
     pub habits: Vec<Habit>,
     pub next_id: u64,
     pub countdowns: Vec<Countdown>,
+    /// reminders to show again, and when
+    pub snoozed: Vec<(NaiveDateTime, String)>,
 }
 
 /// A date the user is waiting for.
@@ -179,11 +181,11 @@ pub struct Countdown {
 impl Countdown {
     pub fn label(&self, today: NaiveDate) -> String {
         match (self.date - today).num_days() {
-            0 => "é hoje".into(),
-            1 => "falta 1 dia".into(),
-            -1 => "foi ontem".into(),
-            n if n > 0 => format!("faltam {n} dias"),
-            n => format!("há {} dias", -n),
+            0 => tr!("é hoje", "is today").into(),
+            1 => tr!("falta 1 dia", "1 day left").into(),
+            -1 => tr!("foi ontem", "was yesterday").into(),
+            n if n > 0 => trf!("faltam {n} dias", "{n} days left"),
+            n => trf!("há {} dias", "{} days ago", -n),
         }
     }
 }
@@ -401,7 +403,7 @@ pub fn spawn_feed(ctx: eframe::egui::Context) -> (Sender<FeedCmd>, Receiver<Feed
                 crate::weather::http_get(url.trim()).map_err(|e| e.replace(url.trim(), "[url]")).and_then(|body| {
                     let ev = parse_ics(&body);
                     if ev.is_empty() && !body.contains("BEGIN:VCALENDAR") {
-                        Err("não parece um arquivo .ics".into())
+                        Err(tr!("não parece um arquivo .ics", "this does not look like an .ics file").into())
                     } else {
                         Ok(ev)
                     }

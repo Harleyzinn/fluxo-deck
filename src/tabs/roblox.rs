@@ -13,10 +13,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-const REFRESH: Duration = Duration::from_secs(60);
+/// Roblox itself changes the numbers every 30 to 60 s; asking more often shows them as soon as they change
+const REFRESH: Duration = Duration::from_secs(15);
+const GOAL_REFRESH: Duration = Duration::from_secs(60);
+/// While nothing shows the games: enough for the chart by hour
+const HIDDEN_REFRESH: Duration = Duration::from_secs(600);
+const KEEP_HOURS: i64 = 7 * 24;
 const MAX_GAMES: usize = 20;
-/// 3 h of samples, one per minute
-const HISTORY: usize = 180;
+/// 1 h of samples
+const HISTORY: usize = 240;
 const PEAK_DAYS: usize = 30;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -26,6 +31,8 @@ struct RobloxData {
     games: Vec<u64>,
     /// most players seen on each day, by universe id
     peaks: HashMap<u64, BTreeMap<NaiveDate, u64>>,
+    /// most players seen in each hour (unix time / 3600), by universe id
+    hours: HashMap<u64, BTreeMap<i64, u64>>,
     /// players online that deserve a warning, by universe id
     goals: HashMap<u64, u64>,
     /// last day each goal was announced
@@ -36,6 +43,17 @@ impl RobloxData {
     /// True once a day, when the goal is reached.
     fn goal_reached(&mut self, id: u64, n: u64, today: NaiveDate) -> bool {
         self.goals.get(&id).is_some_and(|goal| n >= *goal) && self.told.insert(id, today) != Some(today)
+    }
+
+    /// Returns true when the hour is new.
+    fn note_hour(&mut self, id: u64, n: u64, hour: i64) -> bool {
+        let hours = self.hours.entry(id).or_default();
+        hours.retain(|h, _| *h > hour - KEEP_HOURS);
+        let old = hours.insert(hour, n);
+        if let Some(old) = old.filter(|old| *old > n) {
+            hours.insert(hour, old);
+        }
+        old.is_none()
     }
 
     /// Returns true when it is a new peak for the day.
@@ -99,11 +117,12 @@ fn resolve(link: Link) -> Result<u64, String> {
         Link::Universe(id) => id,
         Link::Place(place) => {
             let json = http_get(&format!("https://apis.roblox.com/universes/v1/places/{place}/universe"))?;
-            let a: Answer = serde_json::from_str(&json).map_err(|_| "resposta inesperada do Roblox")?;
-            a.universe_id.ok_or("esse jogo não existe")?
+            let a: Answer = serde_json::from_str(&json)
+                .map_err(|_| tr!("resposta inesperada do Roblox", "unexpected response from Roblox"))?;
+            a.universe_id.ok_or(tr!("esse jogo não existe", "this game does not exist"))?
         }
     };
-    if fetch(&[id])?.is_empty() { Err("esse jogo não existe".into()) } else { Ok(id) }
+    if fetch(&[id])?.is_empty() { Err(tr!("esse jogo não existe", "this game does not exist").into()) } else { Ok(id) }
 }
 
 fn parse_games(json: &str) -> Result<Vec<Game>, String> {
@@ -111,7 +130,9 @@ fn parse_games(json: &str) -> Result<Vec<Game>, String> {
     struct Answer {
         data: Vec<Game>,
     }
-    serde_json::from_str::<Answer>(json).map(|a| a.data).map_err(|_| "resposta inesperada do Roblox".into())
+    serde_json::from_str::<Answer>(json)
+        .map(|a| a.data)
+        .map_err(|_| tr!("resposta inesperada do Roblox", "unexpected response from Roblox").into())
 }
 
 /// universe id -> percentage of likes; games without votes are left out
@@ -157,6 +178,9 @@ pub struct RobloxState {
     data: RobloxData,
     path: PathBuf,
     got: HashMap<u64, Game>,
+    /// how much the players changed the last time the number moved
+    delta: HashMap<u64, i64>,
+    got_at: Option<Instant>,
     /// players online since the Deck opened
     history: HashMap<u64, VecDeque<f32>>,
     rx: Option<Receiver<Answer>>,
@@ -165,6 +189,25 @@ pub struct RobloxState {
     msg: Option<String>,
     net_err: Option<String>,
     alert: Option<String>,
+    /// the request on its way came from HIDDEN_REFRESH, too sparse for the live line
+    sparse: bool,
+    chart_hours: i64,
+    chart_relative: bool,
+}
+
+/// Local hour of the day with most players on average, once there is about a day of data.
+fn best_hour(hours: &BTreeMap<i64, u64>) -> Option<(u32, u64)> {
+    use chrono::{TimeZone, Timelike};
+    let mut sum = [(0u64, 0u64); 24];
+    for (h, n) in hours {
+        let at = chrono::Local.timestamp_opt(h * 3600, 0).single()?;
+        let s = &mut sum[at.hour() as usize];
+        *s = (s.0 + n, s.1 + 1);
+    }
+    if sum.iter().filter(|s| s.1 > 0).count() < 20 {
+        return None;
+    }
+    (0..24).filter(|h| sum[*h as usize].1 > 0).map(|h| (h, sum[h as usize].0 / sum[h as usize].1)).max_by_key(|x| x.1)
 }
 
 impl RobloxState {
@@ -175,6 +218,8 @@ impl RobloxState {
             data: l.value,
             path,
             got: HashMap::new(),
+            delta: HashMap::new(),
+            got_at: None,
             history: HashMap::new(),
             rx: None,
             last: None,
@@ -182,20 +227,29 @@ impl RobloxState {
             msg: None,
             net_err: None,
             alert: None,
+            sparse: false,
+            chart_hours: 24,
+            chart_relative: false,
         };
         (s, l.warning)
     }
 
-    /// Games with a goal are followed even while hidden. Returns a goal just reached.
+    /// Games are followed even while hidden, more often when one has a goal. Returns a goal just reached.
     pub fn watch(&mut self, ctx: &egui::Context) -> Option<String> {
-        if !self.data.goals.is_empty() {
-            self.update(ctx);
-        }
+        self.update(ctx, if self.data.goals.is_empty() { HIDDEN_REFRESH } else { GOAL_REFRESH });
         self.alert.take()
     }
 
+    pub fn stop(&mut self) {
+        if !self.data.games.is_empty() {
+            self.save();
+        }
+    }
+
     fn save(&mut self) {
-        self.msg = store::save_atomic(&self.path, &self.data).err().map(|e| format!("Falha ao salvar jogos: {e}"));
+        self.msg = store::save_atomic(&self.path, &self.data)
+            .err()
+            .map(|e| trf!("Falha ao salvar jogos: {e}", "Could not save the games: {e}"));
     }
 
     fn ask(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Answer + Send + 'static) {
@@ -208,8 +262,7 @@ impl RobloxState {
         self.rx = spawned.is_ok().then_some(rx);
     }
 
-    /// Called by whatever shows the games, so nothing is requested while they are hidden.
-    fn update(&mut self, ctx: &egui::Context) {
+    fn update(&mut self, ctx: &egui::Context, every: Duration) {
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
                 Ok(a) => {
@@ -223,19 +276,20 @@ impl RobloxState {
         if self.data.games.is_empty() {
             return;
         }
-        if self.rx.is_none() && self.last.is_none_or(|t| t.elapsed() >= REFRESH) {
+        if self.rx.is_none() && self.last.is_none_or(|t| t.elapsed() >= every) {
+            self.sparse = every > REFRESH && self.last.is_some();
             self.last = Some(Instant::now());
             let ids = self.data.games.clone();
             self.ask(ctx, move || Answer::Games(fetch(&ids)));
         }
-        ctx.request_repaint_after(REFRESH);
+        ctx.request_repaint_after(every);
     }
 
     fn receive(&mut self, a: Answer) {
         match a {
             Answer::Added(Ok(id)) => {
                 if self.data.games.contains(&id) {
-                    self.msg = Some("Esse jogo já está na lista.".into());
+                    self.msg = Some(tr!("Esse jogo já está na lista.", "This game is already on the list.").into());
                 } else {
                     self.data.games.push(id);
                     self.link.clear();
@@ -243,22 +297,39 @@ impl RobloxState {
                     self.last = None;
                 }
             }
-            Answer::Added(Err(e)) => self.msg = Some(format!("Não consegui adicionar: {e}")),
+            Answer::Added(Err(e)) => self.msg = Some(trf!("Não consegui adicionar: {e}", "Could not add it: {e}")),
             Answer::Games(Ok(games)) => {
                 self.net_err = None;
-                let (today, mut peak) = (chrono::Local::now().date_naive(), false);
+                self.got_at = Some(Instant::now());
+                let (now, mut peak) = (chrono::Local::now(), false);
+                let today = now.date_naive();
                 for g in games {
                     if let Some(n) = g.playing {
                         peak |= self.data.note_peak(g.id, n, today);
+                        peak |= self.data.note_hour(g.id, n, now.timestamp().div_euclid(3600));
                         if self.data.goal_reached(g.id, n, today) {
-                            self.alert = Some(format!("{} bateu a meta: {} jogando agora", g.name, count(Some(n))));
+                            self.alert = Some(trf!(
+                                "{} bateu a meta: {} jogando agora",
+                                "{} reached the goal: {} playing now",
+                                g.name,
+                                count(Some(n))
+                            ));
                             peak = true; // saved, so a restart does not repeat it
                         }
                         let h = self.history.entry(g.id).or_default();
+                        if self.sparse {
+                            h.clear();
+                        }
                         h.push_back(n as f32);
                         if h.len() > HISTORY {
                             h.pop_front();
                         }
+                    }
+                    let before = self.got.get(&g.id).and_then(|old| old.playing);
+                    if let (Some(a), Some(b)) = (before, g.playing)
+                        && a != b
+                    {
+                        self.delta.insert(g.id, b as i64 - a as i64);
                     }
                     self.got.insert(g.id, g);
                 }
@@ -274,17 +345,25 @@ impl RobloxState {
     pub fn show(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
         let ctx = ui.ctx().clone();
-        self.update(&ctx);
-        theme::titled_card(ui, &p, "Acompanhar um jogo", |ui| {
+        self.update(&ctx, REFRESH);
+        theme::titled_card(ui, &p, tr!("Acompanhar um jogo", "Follow a game"), |ui| {
             ui.horizontal(|ui| {
-                let hint = "Link do jogo ou do painel do criador";
+                let hint = tr!("Link do jogo ou do painel do criador", "Link to the game or its creator dashboard");
                 let r = ui.add(egui::TextEdit::singleline(&mut self.link).hint_text(hint).desired_width(380.0));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let ok = !self.link.trim().is_empty() && self.rx.is_none();
-                if ui.add_enabled(ok, egui::Button::new("Adicionar")).clicked() || (enter && ok) {
+                if ui.add_enabled(ok, egui::Button::new(tr!("Adicionar", "Add"))).clicked() || (enter && ok) {
                     self.msg = match parse_link(&self.link) {
-                        _ if self.data.games.len() >= MAX_GAMES => Some(format!("O limite é de {MAX_GAMES} jogos.")),
-                        None => Some("Não achei o número do jogo nesse link.".into()),
+                        _ if self.data.games.len() >= MAX_GAMES => {
+                            Some(trf!("O limite é de {MAX_GAMES} jogos.", "The limit is {MAX_GAMES} games."))
+                        }
+                        None => Some(
+                            tr!(
+                                "Não achei o número do jogo nesse link.",
+                                "I could not find the game number in this link."
+                            )
+                            .into(),
+                        ),
                         Some(link) => {
                             self.ask(&ctx, move || Answer::Added(resolve(link)));
                             None
@@ -298,8 +377,15 @@ impl RobloxState {
             theme::caption(
                 ui,
                 &p,
-                "Dados públicos do Roblox, sem login. Atualiza a cada minuto com esta aba ou a Home abertas, ou sempre que houver uma meta.",
+                tr!(
+                    "Dados públicos do Roblox, sem login. Consulta a cada 15 segundos com esta aba ou a Home abertas; o Roblox muda o número a cada 30 a 60 segundos.",
+                    "Public Roblox data, no login. Checked every 15 seconds while this tab or Home is open; Roblox changes the number every 30 to 60 seconds."
+                ),
             );
+            if let Some(t) = self.got_at {
+                theme::caption(ui, &p, trf!("atualizado há {} s", "updated {} s ago", t.elapsed().as_secs()));
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
             for e in self.msg.iter().chain(&self.net_err) {
                 ui.label(RichText::new(e).small().color(p.danger));
             }
@@ -307,17 +393,18 @@ impl RobloxState {
         ui.add_space(6.0);
         let (mut remove, mut goal) = (None, None);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.compare(ui, &p, cx.now);
             let n = ((ui.available_width() / 420.0) as usize).clamp(1, 3);
             ui.columns(n, |cols| {
                 for (i, id) in self.data.games.iter().enumerate() {
                     let ui = &mut cols[i % n];
                     let game = self.got.get(id);
-                    let title = game.map_or_else(|| format!("Jogo {id}"), |g| g.name.clone());
+                    let title = game.map_or_else(|| trf!("Jogo {id}", "Game {id}"), |g| g.name.clone());
                     theme::card(ui, &p, |ui| {
                         ui.horizontal(|ui| {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if theme::icon_button(ui, &p, Icon::Trash, true)
-                                    .on_hover_text("Tirar da lista")
+                                    .on_hover_text(tr!("Tirar da lista", "Remove from the list"))
                                     .clicked()
                                 {
                                     remove = Some(i);
@@ -329,16 +416,39 @@ impl RobloxState {
                         });
                         match game {
                             Some(g) => {
-                                game_body(ui, &p, g, self.history.get(id), self.data.peaks.get(id), cx.now);
+                                game_body(
+                                    ui,
+                                    &p,
+                                    g,
+                                    self.delta.get(id).copied(),
+                                    self.history.get(id),
+                                    self.data.peaks.get(id),
+                                    cx.now,
+                                );
+                                if let Some((h, n)) = self.data.hours.get(id).and_then(best_hour) {
+                                    let text = trf!(
+                                        "melhor horário: {h}h, com {} em média",
+                                        "best hour: {h}:00, with {} on average",
+                                        count(Some(n))
+                                    );
+                                    theme::caption(ui, &p, text);
+                                }
                                 let mut n = self.data.goals.get(id).copied().unwrap_or(0);
                                 ui.horizontal(|ui| {
-                                    theme::caption(ui, &p, "Avisar com");
-                                    let tip = "Jogadores ao mesmo tempo; avisa uma vez por dia, em qualquer aba";
+                                    theme::caption(ui, &p, tr!("Avisar com", "Notify at"));
+                                    let tip = tr!(
+                                        "Jogadores ao mesmo tempo; avisa uma vez por dia, em qualquer aba",
+                                        "Players at the same time; notifies once a day, on any tab"
+                                    );
                                     let drag = egui::DragValue::new(&mut n)
                                         .range(0..=100_000_000u64)
                                         .custom_parser(|s| crate::convert::number(s.trim()))
                                         .custom_formatter(|v, _| {
-                                            if v < 1.0 { "sem meta".into() } else { count(Some(v as u64)) }
+                                            if v < 1.0 {
+                                                tr!("sem meta", "no goal").into()
+                                            } else {
+                                                count(Some(v as u64))
+                                            }
                                         });
                                     let r = ui.add(drag).on_hover_text(tip);
                                     if r.changed() || r.drag_stopped() || r.lost_focus() {
@@ -346,7 +456,15 @@ impl RobloxState {
                                     }
                                 });
                             }
-                            None => theme::caption(ui, &p, if self.rx.is_some() { "carregando…" } else { "sem dados" }),
+                            None => theme::caption(
+                                ui,
+                                &p,
+                                if self.rx.is_some() {
+                                    tr!("carregando…", "loading…")
+                                } else {
+                                    tr!("sem dados", "no data")
+                                },
+                            ),
                         }
                     });
                     ui.add_space(4.0);
@@ -369,18 +487,109 @@ impl RobloxState {
             self.got.remove(&id);
             self.history.remove(&id);
             self.data.peaks.remove(&id);
+            self.data.hours.remove(&id);
             self.data.goals.remove(&id);
             self.data.told.remove(&id);
             self.save();
         }
     }
 
+    /// Players by hour, one line per game.
+    fn compare(&mut self, ui: &mut Ui, p: &Palette, now: chrono::DateTime<chrono::Local>) {
+        use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
+        if !self.data.hours.values().any(|h| h.len() > 1) {
+            return;
+        }
+        theme::titled_card(ui, p, tr!("Jogadores por hora", "Players per hour"), |ui| {
+            ui.horizontal(|ui| {
+                for (n, name) in [(24, "24 h"), (KEEP_HOURS, tr!("7 dias", "7 days"))] {
+                    ui.selectable_value(&mut self.chart_hours, n, name);
+                }
+                ui.checkbox(&mut self.chart_relative, tr!("Comparar em % do recorde", "Compare as % of the record"))
+                    .on_hover_text(tr!(
+                        "Deixa um jogo pequeno e um gigante na mesma escala",
+                        "Puts a small game and a huge one on the same scale"
+                    ));
+            });
+            let hour = now.timestamp().div_euclid(3600);
+            let time = move |x: f64| now + chrono::Duration::hours(x.round() as i64);
+            let (relative, days) = (self.chart_relative, self.chart_hours > 24);
+            let value = move |y: f64| if relative { format!("{y:.0}%") } else { count(Some(y.max(0.0) as u64)) };
+            let since = hour - self.chart_hours;
+            let seen = self.data.hours.values().flat_map(|h| h.range(since..)).map(|h| *h.1).max().unwrap_or(0);
+            let top = if relative { 100.0 } else { seen as f64 };
+            Plot::new("rbx_hours")
+                .height(210.0)
+                .legend(Legend::default().position(egui_plot::Corner::LeftTop))
+                .allow_drag(false)
+                .allow_zoom(false)
+                .allow_scroll(false)
+                .allow_boxed_zoom(false)
+                .include_x(-(self.chart_hours as f64))
+                .include_x(0.0)
+                .include_y(0.0)
+                .include_y(top * (1.1 + 0.16 * self.data.games.len().min(5) as f64)) // room for the names
+                .x_axis_formatter(move |m, _| {
+                    time(m.value).format(if days { tr!("%d/%m", "%b %-d") } else { tr!("%Hh", "%H:00") }).to_string()
+                })
+                .y_axis_formatter(move |m, _| value(m.value))
+                .label_formatter(move |at| match at {
+                    egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } if !plot_name.is_empty() => {
+                        let when = time(position.x).format(tr!("%d/%m %Hh", "%b %-d %H:00"));
+                        Some(format!("{plot_name}\n{when}\n{}", value(position.y)))
+                    }
+                    _ => None,
+                })
+                .show(ui, |plot| {
+                    for (i, id) in self.data.games.iter().enumerate() {
+                        let Some(hours) = self.data.hours.get(id) else { continue };
+                        let best = hours.values().copied().max().unwrap_or(0).max(1) as f64;
+                        let pts: Vec<[f64; 2]> = hours
+                            .range(since..)
+                            .map(|(h, n)| [(h - hour) as f64, *n as f64 * if relative { 100.0 / best } else { 1.0 }])
+                            .collect();
+                        let name = self.got.get(id).map_or_else(|| trf!("Jogo {id}", "Game {id}"), |g| g.name.clone());
+                        // black and white tells the lines apart by their pattern
+                        let (color, style) = if p.mono {
+                            let style = match i % 3 {
+                                0 => LineStyle::Solid,
+                                1 => LineStyle::dashed_loose(),
+                                _ => LineStyle::dotted_dense(),
+                            };
+                            ([p.text, p.muted][i % 2], style)
+                        } else {
+                            let colors: Vec<_> = theme::ACCENTS[3..].iter().filter_map(|a| a.1).collect();
+                            (p.with_accent(colors[i % colors.len()]).accent, LineStyle::Solid)
+                        };
+                        // hours with the Deck closed are a gap, not a straight line
+                        for part in pts.chunk_by(|a, b| b[0] - a[0] < 1.5) {
+                            let line = Line::new(name.clone(), PlotPoints::from(part.to_vec()))
+                                .id(egui::Id::unique((id, part[0][0] as i64)))
+                                .color(color)
+                                .style(style)
+                                .width(2.0);
+                            plot.line(line);
+                        }
+                    }
+                });
+            theme::caption(
+                ui,
+                p,
+                tr!(
+                    "O maior número visto em cada hora, só com o Deck aberto. Clique em um nome para esconder a linha.",
+                    "The highest number seen in each hour, only while the Deck is open. Click a name to hide its line."
+                ),
+            );
+        });
+        ui.add_space(4.0);
+    }
+
     pub fn home_card(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
-        self.update(ui.ctx());
+        self.update(ui.ctx(), REFRESH);
         theme::titled_card(ui, &p, "Roblox", |ui| {
             if self.data.games.is_empty() {
-                theme::caption(ui, &p, "adicione um jogo na aba Roblox");
+                theme::caption(ui, &p, tr!("adicione um jogo na aba Roblox", "add a game in the Roblox tab"));
             }
             for id in self.data.games.iter().take(4) {
                 let game = self.got.get(id);
@@ -388,15 +597,21 @@ impl RobloxState {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(count(game.and_then(|g| g.playing))).strong());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let name = game
-                                .map_or(if self.got.is_empty() { "carregando…" } else { "sem dados" }, |g| &g.name);
+                            let name = game.map_or(
+                                if self.got.is_empty() {
+                                    tr!("carregando…", "loading…")
+                                } else {
+                                    tr!("sem dados", "no data")
+                                },
+                                |g| &g.name,
+                            );
                             ui.add(egui::Label::new(RichText::new(name).color(p.muted)).truncate());
                         });
                     });
                 });
             }
             if self.net_err.is_some() {
-                theme::caption(ui, &p, "sem conexão com o Roblox");
+                theme::caption(ui, &p, tr!("sem conexão com o Roblox", "no connection to Roblox"));
             }
         });
     }
@@ -410,13 +625,22 @@ fn game_body(
     ui: &mut Ui,
     p: &Palette,
     g: &Game,
+    delta: Option<i64>,
     history: Option<&VecDeque<f32>>,
     peaks: Option<&BTreeMap<NaiveDate, u64>>,
     now: chrono::DateTime<chrono::Local>,
 ) {
     ui.horizontal(|ui| {
-        ui.label(theme::big(count(g.playing), 34.0, p.text));
-        ui.label(RichText::new("jogando agora").color(p.muted));
+        // rolls to the new number
+        let id = egui::Id::unique(("rbx_n", g.id));
+        let shown = g.playing.map(|n| ui.ctx().animate_value_with_time(id, n as f32, 0.8).round() as u64);
+        ui.label(theme::big(count(shown), 34.0, p.text));
+        ui.label(RichText::new(tr!("jogando agora", "playing now")).color(p.muted));
+        if let Some(d) = delta {
+            let (sign, col) = if d > 0 { ("+", p.ok) } else { ("-", p.danger) };
+            ui.label(RichText::new(format!("{sign}{}", count(Some(d.unsigned_abs())))).strong().color(col))
+                .on_hover_text(tr!("Última mudança", "Last change"));
+        }
     });
     if let Some(h) = history.filter(|h| h.len() > 1) {
         theme::sparkline(ui, p, h, vec2(ui.available_width(), 40.0), p.accent, None);
@@ -425,31 +649,38 @@ fn game_body(
         let today = days.get(&now.date_naive()).copied();
         // the last key wins a tie, so the most recent day is shown
         if let Some((day, best)) = days.iter().max_by_key(|d| d.1) {
-            let text =
-                format!("pico hoje: {} · recorde: {} em {}", count(today), count(Some(*best)), day.format("%d/%m"));
-            ui.label(RichText::new(text).small().color(p.muted))
-                .on_hover_text("Medido só com o Deck aberto, últimos 30 dias");
+            let text = trf!(
+                "pico hoje: {} · recorde: {} em {}",
+                "peak today: {} · record: {} on {}",
+                count(today),
+                count(Some(*best)),
+                day.format(tr!("%d/%m", "%b %-d"))
+            );
+            ui.label(RichText::new(text).small().color(p.muted)).on_hover_text(tr!(
+                "Medido só com o Deck aberto, últimos 30 dias",
+                "Measured only while the Deck is open, last 30 days"
+            ));
         }
     }
     ui.columns(3, |c| {
         let liked = g.liked.map_or("–".into(), |v| format!("{v:.0}%"));
         for (ui, (name, v)) in c.iter_mut().zip([
-            ("Visitas", count(g.visits)),
-            ("Favoritos", count(g.favorited_count)),
-            ("Gostaram", liked),
+            (tr!("Visitas", "Visits"), count(g.visits)),
+            (tr!("Favoritos", "Favorites"), count(g.favorited_count)),
+            (tr!("Gostaram", "Liked"), liked),
         ]) {
             theme::caption(ui, p, name);
             ui.label(v);
         }
     });
     ui.horizontal(|ui| {
-        if ui.button("Abrir página").clicked()
+        if ui.button(tr!("Abrir página", "Open page")).clicked()
             && let Err(e) = open::that_detached(format!("https://www.roblox.com/games/{}", g.root_place_id))
         {
             store::log_line(&format!("open link failed: {e}"));
         }
         if let Ok(t) = chrono::DateTime::parse_from_rfc3339(&g.updated) {
-            theme::caption(ui, p, format!("atualizado {}", ago(t.timestamp(), now.timestamp())));
+            theme::caption(ui, p, trf!("atualizado {}", "updated {}", ago(t.timestamp(), now.timestamp())));
         }
     });
 }
@@ -508,6 +739,23 @@ mod tests {
         assert!(!d.goal_reached(1, 49, day(1)));
         assert!(d.goal_reached(1, 50, day(1)) && !d.goal_reached(1, 60, day(1)));
         assert!(d.goal_reached(1, 60, day(2)));
+    }
+
+    #[test]
+    fn hours() {
+        let mut d = RobloxData::default();
+        assert!(d.note_hour(1, 5, 1000) && !d.note_hour(1, 9, 1000) && !d.note_hour(1, 3, 1000));
+        assert_eq!((d.hours[&1][&1000], best_hour(&d.hours[&1])), (9, None));
+        for h in 1001..1300 {
+            d.note_hour(1, if h % 24 == 7 { 50 } else { 10 }, h);
+        }
+        assert_eq!(d.hours[&1].len() as i64, KEEP_HOURS);
+        let local = |h: i64| {
+            let at = chrono::DateTime::from_timestamp(h * 3600, 0).expect("time").with_timezone(&chrono::Local);
+            chrono::Timelike::hour(&at)
+        };
+        let want = d.hours[&1].iter().find(|h| *h.1 == 50).map(|h| (local(*h.0), 50));
+        assert_eq!(best_hour(&d.hours[&1]), want);
     }
 
     #[test]

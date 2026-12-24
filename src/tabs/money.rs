@@ -26,7 +26,7 @@ struct Entry {
 
 impl Entry {
     fn label(&self) -> &str {
-        if self.what.is_empty() { &self.category } else { &self.what }
+        if self.what.is_empty() { crate::lang::named(&self.category) } else { &self.what }
     }
 }
 
@@ -66,7 +66,7 @@ fn cents(text: &str) -> Option<i64> {
 
 pub fn brl(c: i64) -> String {
     let (sign, c) = (if c < 0 { "-" } else { "" }, c.unsigned_abs());
-    format!("{sign}R$ {},{:02}", theme::thousands(&(c / 100).to_string()), c % 100)
+    format!("{sign}R$ {}{}{:02}", theme::thousands(&(c / 100).to_string()), tr!(",", "."), c % 100)
 }
 
 /// "25,50 almoço" or "almoço 25,50" -> (2550, "almoço")
@@ -121,25 +121,36 @@ impl MoneyData {
         }
         let name = month_name(before);
         let name = name.split(' ').next().unwrap_or_default();
-        let until = if running { format!(" até o dia {last}") } else { String::new() };
+        let until = if running { trf!(" até o dia {last}", " up to day {last}") } else { String::new() };
         Some(match now - old {
-            0 => format!("igual a {name}{until}"),
-            d => format!("{} a {} que em {name}{until}", brl(d.abs()), if d > 0 { "mais" } else { "menos" }),
+            0 => trf!("igual a {name}{until}", "same as {name}{until}"),
+            d => trf!(
+                "{} a {} que em {name}{until}",
+                "{} {} than in {name}{until}",
+                brl(d.abs()),
+                if d > 0 { tr!("mais", "more") } else { tr!("menos", "less") }
+            ),
         })
     }
 
-    /// Spreadsheet with everything, in the format Excel expects in Brazil. Returns the new file.
-    fn export(&self, folder: &Path) -> Result<PathBuf, String> {
-        let fail = |e: &dyn std::fmt::Display| format!("Falha ao exportar: {e}");
-        let mut w = csv::WriterBuilder::new().delimiter(b';').from_writer(b"\xEF\xBB\xBF".to_vec());
-        w.write_record(["Data", "Descrição", "Categoria", "Valor"]).map_err(|e| fail(&e))?;
+    /// Spreadsheet with everything, with the separators Excel expects on this PC. Returns the new file.
+    fn export(&self, folder: &Path, (column, decimal): (char, char)) -> Result<PathBuf, String> {
+        let fail = |e: &dyn std::fmt::Display| trf!("Falha ao exportar: {e}", "Could not export: {e}");
+        let mut w = csv::WriterBuilder::new().delimiter(column as u8).from_writer(b"\xEF\xBB\xBF".to_vec());
+        w.write_record([
+            tr!("Data", "Date"),
+            tr!("Descrição", "Description"),
+            tr!("Categoria", "Category"),
+            tr!("Valor", "Amount"),
+        ])
+        .map_err(|e| fail(&e))?;
         let mut rows: Vec<&Entry> = self.entries.iter().collect();
         rows.sort_by_key(|e| e.date);
         for e in rows {
             let sign = if e.category == INCOME { "" } else { "-" };
-            let value = format!("{sign}{},{:02}", e.cents / 100, e.cents % 100);
-            let date = e.date.format("%d/%m/%Y").to_string();
-            w.write_record([&date, &e.what, &e.category, &value]).map_err(|e| fail(&e))?;
+            let value = format!("{sign}{}{decimal}{:02}", e.cents / 100, e.cents % 100);
+            let date = e.date.to_string(); // 2026-12-24 is a date for Excel in any language
+            w.write_record([&date, &e.what, crate::lang::named(&e.category), &value]).map_err(|e| fail(&e))?;
         }
         let bytes = w.into_inner().map_err(|e| fail(&e))?;
         let path = folder.join(format!("gastos-{}.csv", chrono::Local::now().format("%Y-%m-%d-%H%M%S")));
@@ -201,7 +212,8 @@ impl MoneyState {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        let r = store::save_atomic(&self.path, &self.data).map_err(|e| format!("Falha ao salvar gastos: {e}"));
+        let r = store::save_atomic(&self.path, &self.data)
+            .map_err(|e| trf!("Falha ao salvar gastos: {e}", "Could not save the expenses: {e}"));
         self.err = r.clone().err();
         r
     }
@@ -213,8 +225,10 @@ impl MoneyState {
             return None;
         }
         Some(match self.save() {
-            Ok(()) if n == 1 => "1 lançamento fixo do mês adicionado em Gastos".into(),
-            Ok(()) => format!("{n} lançamentos fixos adicionados em Gastos"),
+            Ok(()) if n == 1 => {
+                tr!("1 lançamento fixo do mês adicionado em Gastos", "1 monthly entry added in Expenses").into()
+            }
+            Ok(()) => trf!("{n} lançamentos fixos adicionados em Gastos", "{n} monthly entries added in Expenses"),
             Err(e) => e,
         })
     }
@@ -230,7 +244,7 @@ impl MoneyState {
     /// Add, or replace the entry being edited. When saving fails everything stays in the fields.
     fn submit(&mut self, today: NaiveDate) {
         let Some(cents) = cents(&self.value) else {
-            self.err = Some("Valor inválido. Exemplo: 25,50".into());
+            self.err = Some(tr!("Valor inválido. Exemplo: 25,50", "Invalid amount. Example: 25.50").into());
             return;
         };
         let (what, category) = (self.what.trim().to_string(), self.category.clone());
@@ -255,7 +269,7 @@ impl MoneyState {
 
     fn edit(&mut self, i: usize, today: NaiveDate) {
         let e = &self.data.entries[i];
-        self.value = format!("{},{:02}", e.cents / 100, e.cents % 100);
+        self.value = format!("{}{}{:02}", e.cents / 100, tr!(",", "."), e.cents % 100);
         self.what = e.what.clone();
         self.category = e.category.clone();
         self.days_ago = (today - e.date).num_days().clamp(0, MAX_DAYS_AGO) as u32;
@@ -287,9 +301,15 @@ impl MoneyState {
             if ui.add_enabled(self.back > 0, egui::Button::new(">")).clicked() {
                 self.back -= 1;
             }
-            if ui.add_enabled(!self.data.entries.is_empty(), egui::Button::new("Exportar planilha")).clicked() {
-                match self.data.export(&crate::backup::folder()) {
-                    Ok(f) => self.exported = Some(format!("Salvo em {}", f.display())),
+            if ui
+                .add_enabled(
+                    !self.data.entries.is_empty(),
+                    egui::Button::new(tr!("Exportar planilha", "Export spreadsheet")),
+                )
+                .clicked()
+            {
+                match self.data.export(&crate::backup::folder(), crate::win::csv_format()) {
+                    Ok(f) => self.exported = Some(trf!("Salvo em {}", "Saved in {}", f.display())),
                     Err(e) => self.err = Some(e),
                 }
             }
@@ -308,58 +328,81 @@ impl MoneyState {
     }
 
     fn form(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
-        theme::titled_card(ui, p, if self.editing.is_some() { "Alterar lançamento" } else { "Lançar" }, |ui| {
-            let mut add = false;
-            ui.horizontal_wrapped(|ui| {
-                let value = ui.add(egui::TextEdit::singleline(&mut self.value).hint_text("Valor").desired_width(90.0));
-                let what = ui.add(
-                    egui::TextEdit::singleline(&mut self.what).hint_text("Com o quê (opcional)").desired_width(220.0),
-                );
-                add = (value.lost_focus() || what.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                egui::ComboBox::from_id_salt("money_cat").selected_text(&self.category).show_ui(ui, |ui| {
-                    for c in CATEGORIES.into_iter().chain([INCOME]) {
-                        ui.selectable_value(&mut self.category, c.to_string(), c);
+        theme::titled_card(
+            ui,
+            p,
+            if self.editing.is_some() { tr!("Alterar lançamento", "Edit entry") } else { tr!("Lançar", "Add entry") },
+            |ui| {
+                let mut add = false;
+                ui.horizontal_wrapped(|ui| {
+                    let value = ui.add(
+                        egui::TextEdit::singleline(&mut self.value)
+                            .hint_text(tr!("Valor", "Amount"))
+                            .desired_width(90.0),
+                    );
+                    let what = ui.add(
+                        egui::TextEdit::singleline(&mut self.what)
+                            .hint_text(tr!("Com o quê (opcional)", "What for (optional)"))
+                            .desired_width(220.0),
+                    );
+                    add = (value.lost_focus() || what.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    egui::ComboBox::from_id_salt("money_cat")
+                        .selected_text(crate::lang::named(&self.category))
+                        .show_ui(ui, |ui| {
+                            for c in CATEGORIES.into_iter().chain([INCOME]) {
+                                ui.selectable_value(&mut self.category, c.to_string(), crate::lang::named(c));
+                            }
+                        });
+                    ui.add(egui::DragValue::new(&mut self.days_ago).range(0..=MAX_DAYS_AGO as u32).custom_formatter(
+                        |v, _| match v as u32 {
+                            0 => tr!("hoje", "today").into(),
+                            1 => tr!("ontem", "yesterday").into(),
+                            n => trf!("há {n} dias", "{n} days ago"),
+                        },
+                    ));
+                    if self.editing.is_some() {
+                        add |= ui.button(tr!("Salvar", "Save")).clicked();
+                        if ui.button(tr!("Cancelar", "Cancel")).clicked() {
+                            add = false;
+                            self.reset_form();
+                        }
+                    } else {
+                        ui.checkbox(&mut self.monthly, tr!("Todo mês", "Every month")).on_hover_text(tr!(
+                            "Lança sozinho todo mês, no mesmo dia",
+                            "Added by itself every month, on the same day"
+                        ));
+                        add |= ui.button(tr!("Adicionar", "Add")).clicked();
                     }
                 });
-                ui.add(egui::DragValue::new(&mut self.days_ago).range(0..=MAX_DAYS_AGO as u32).custom_formatter(
-                    |v, _| match v as u32 {
-                        0 => "hoje".into(),
-                        1 => "ontem".into(),
-                        n => format!("há {n} dias"),
-                    },
-                ));
-                if self.editing.is_some() {
-                    add |= ui.button("Salvar").clicked();
-                    if ui.button("Cancelar").clicked() {
-                        add = false;
-                        self.reset_form();
-                    }
-                } else {
-                    ui.checkbox(&mut self.monthly, "Todo mês").on_hover_text("Lança sozinho todo mês, no mesmo dia");
-                    add |= ui.button("Adicionar").clicked();
+                if add {
+                    self.submit(today);
                 }
-            });
-            if add {
-                self.submit(today);
-            }
-            theme::caption(ui, p, "Pelo Ctrl+K: gasto 25,50 almoço. Tudo fica só neste PC.");
-            if let Some(e) = &self.err {
-                ui.label(RichText::new(e).small().color(p.danger));
-            }
-        });
+                theme::caption(
+                    ui,
+                    p,
+                    tr!(
+                        "Pelo Ctrl+K: gasto 25,50 almoço. Tudo fica só neste PC.",
+                        "With Ctrl+K: spend 25.50 lunch. Everything stays on this PC."
+                    ),
+                );
+                if let Some(e) = &self.err {
+                    ui.label(RichText::new(e).small().color(p.danger));
+                }
+            },
+        );
     }
 
     fn summary(&mut self, ui: &mut Ui, p: &Palette, month: NaiveDate, today: NaiveDate) {
         let (income, spent) = self.data.totals(month);
-        theme::titled_card(ui, p, "Resumo do mês", |ui| {
+        theme::titled_card(ui, p, tr!("Resumo do mês", "Month summary"), |ui| {
             ui.label(theme::big(brl(spent), 38.0, p.text));
-            theme::caption(ui, p, self.data.compare(month, today).unwrap_or_else(|| "gastos".into()));
+            theme::caption(ui, p, self.data.compare(month, today).unwrap_or_else(|| tr!("gastos", "spent").into()));
             if income > 0 {
-                ui.label(format!("Entrou {} · sobrou {}", brl(income), brl(income - spent)));
+                ui.label(trf!("Entrou {} · sobrou {}", "In {} · left {}", brl(income), brl(income - spent)));
             }
             let mut reais = self.data.limit / 100;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Limite por mês").color(p.muted));
+                ui.label(RichText::new(tr!("Limite por mês", "Monthly limit")).color(p.muted));
                 let r = ui.add(
                     egui::DragValue::new(&mut reais)
                         .range(0..=1_000_000)
@@ -367,7 +410,7 @@ impl MoneyState {
                         .custom_parser(|s| crate::convert::number(s.trim_start_matches("R$").trim()))
                         .custom_formatter(|v, _| {
                             if v < 1.0 {
-                                "sem limite".into()
+                                tr!("sem limite", "no limit").into()
                             } else {
                                 format!("R$ {}", theme::thousands(&format!("{v:.0}")))
                             }
@@ -382,12 +425,13 @@ impl MoneyState {
             limit_bar(ui, p, spent, self.data.limit);
         });
         ui.add_space(4.0);
-        theme::titled_card(ui, p, "Por categoria", |ui| {
+        theme::titled_card(ui, p, tr!("Por categoria", "By category"), |ui| {
             let cats = self.data.by_category(month);
             if cats.is_empty() {
-                theme::caption(ui, p, "nenhum gasto neste mês");
+                theme::caption(ui, p, tr!("nenhum gasto neste mês", "no expenses this month"));
             }
             for (name, c) in cats {
+                let name = crate::lang::named(name);
                 ui.horizontal(|ui| {
                     ui.label(name);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -399,7 +443,7 @@ impl MoneyState {
             }
         });
         ui.add_space(4.0);
-        theme::titled_card(ui, p, "Gastos em 6 meses", |ui| {
+        theme::titled_card(ui, p, tr!("Gastos em 6 meses", "Expenses in 6 months"), |ui| {
             let months: Vec<_> = (0..6)
                 .rev()
                 .filter_map(|i| month.checked_sub_months(Months::new(i)))
@@ -416,24 +460,25 @@ impl MoneyState {
 
     fn list(&mut self, ui: &mut Ui, p: &Palette, month: NaiveDate, today: NaiveDate) {
         let (mut remove, mut edit, mut undo) = (None, None, false);
-        theme::titled_card(ui, p, "Lançamentos", |ui| {
+        theme::titled_card(ui, p, tr!("Lançamentos", "Entries"), |ui| {
             if let Some((_, e)) = &self.removed {
                 ui.horizontal(|ui| {
-                    theme::caption(ui, p, format!("Apagado: {} {}", e.label(), brl(e.cents)));
-                    undo = ui.small_button("Desfazer").clicked();
+                    theme::caption(ui, p, trf!("Apagado: {} {}", "Deleted: {} {}", e.label(), brl(e.cents)));
+                    undo = ui.small_button(tr!("Desfazer", "Undo")).clicked();
                 });
             }
             let mut rows: Vec<(usize, &Entry)> =
                 self.data.entries.iter().enumerate().filter(|(_, e)| same_month(e.date, month)).collect();
             rows.sort_by_key(|(i, e)| std::cmp::Reverse((e.date, *i)));
             if rows.is_empty() {
-                theme::caption(ui, p, "nada lançado neste mês");
+                theme::caption(ui, p, tr!("nada lançado neste mês", "no entries this month"));
             }
             for (i, e) in rows {
                 ui.horizontal(|ui| {
-                    theme::caption(ui, p, e.date.format("%d/%m").to_string());
+                    theme::caption(ui, p, e.date.format(tr!("%d/%m", "%b %-d")).to_string());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button(ui, p, Icon::Trash, true).on_hover_text("Apagar").clicked() {
+                        if theme::icon_button(ui, p, Icon::Trash, true).on_hover_text(tr!("Apagar", "Delete")).clicked()
+                        {
                             remove = Some(i);
                         }
                         let sign = if e.category == INCOME { "+" } else { "" };
@@ -441,7 +486,8 @@ impl MoneyState {
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let r =
                                 ui.add(egui::Label::new(e.label()).truncate().selectable(false).sense(Sense::click()));
-                            let hint = format!("{} · clique para alterar", e.category);
+                            let hint =
+                                trf!("{} · clique para alterar", "{} · click to edit", crate::lang::named(&e.category));
                             if r.on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 edit = Some(i);
                             }
@@ -476,19 +522,20 @@ impl MoneyState {
         }
         let mut stop = None;
         ui.add_space(4.0);
-        theme::titled_card(ui, p, "Todo mês", |ui| {
+        theme::titled_card(ui, p, tr!("Todo mês", "Every month"), |ui| {
             for (i, f) in self.data.fixed.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    theme::caption(ui, p, format!("dia {}", f.first.day()));
+                    theme::caption(ui, p, trf!("dia {}", "day {}", f.first.day()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let tip = "Parar de lançar (o que já entrou continua)";
+                        let tip =
+                            tr!("Parar de lançar (o que já entrou continua)", "Stop adding (existing entries stay)");
                         if theme::icon_button(ui, p, Icon::Close, true).on_hover_text(tip).clicked() {
                             stop = Some(i);
                         }
                         let sign = if f.category == INCOME { "+" } else { "" };
                         ui.label(RichText::new(format!("{sign}{}", brl(f.cents))).strong());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let name = if f.what.is_empty() { &f.category } else { &f.what };
+                            let name = if f.what.is_empty() { crate::lang::named(&f.category) } else { &f.what };
                             ui.add(egui::Label::new(name).truncate());
                         });
                     });
@@ -497,7 +544,7 @@ impl MoneyState {
             let coming: i64 =
                 self.data.fixed.iter().filter(|f| f.category != INCOME && f.due_later(today)).map(|f| f.cents).sum();
             if coming > 0 {
-                theme::caption(ui, p, format!("ainda vão sair este mês: {}", brl(coming)));
+                theme::caption(ui, p, trf!("ainda vão sair este mês: {}", "still to come this month: {}", brl(coming)));
             }
         });
         if let Some(i) = stop {
@@ -508,12 +555,13 @@ impl MoneyState {
     pub fn home_card(&self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
         let today = cx.now.date_naive();
-        theme::titled_card(ui, &p, "Gastos do mês", |ui| {
+        theme::titled_card(ui, &p, tr!("Gastos do mês", "Expenses this month"), |ui| {
             let (_, spent) = self.data.totals(today);
             ui.label(theme::big(brl(spent), 30.0, p.text));
             limit_bar(ui, &p, spent, self.data.limit);
             if let Some((name, c)) = self.data.by_category(today).first() {
-                theme::caption(ui, &p, format!("maior: {name}, {}", brl(*c)));
+                let name = crate::lang::named(name);
+                theme::caption(ui, &p, trf!("maior: {name}, {}", "largest: {name}, {}", brl(*c)));
             }
         });
     }
@@ -525,7 +573,8 @@ fn limit_bar(ui: &mut Ui, p: &Palette, spent: i64, limit: i64) {
     }
     let over = spent > limit;
     theme::hbar(ui, p, spent as f32 / limit as f32, if over { p.danger } else { p.accent }, 6.0);
-    let text = if over { "passou do limite em" } else { "ainda cabem" };
+    let text =
+        if over { tr!("passou do limite em", "over the limit by") } else { tr!("ainda cabem", "still available") };
     theme::caption(ui, p, format!("{text} {}", brl((limit - spent).abs())));
 }
 
@@ -544,7 +593,16 @@ fn month_name(d: NaiveDate) -> String {
         "novembro",
         "dezembro",
     ];
-    format!("{} de {}", NAMES[d.month0() as usize], d.year())
+    trf!(
+        "{} de {}",
+        "{} {}",
+        if crate::lang::english() {
+            crate::lang::named(crate::agenda::MONTHS[d.month0() as usize])
+        } else {
+            NAMES[d.month0() as usize]
+        },
+        d.year()
+    )
 }
 
 #[cfg(test)]
@@ -680,9 +738,9 @@ mod tests {
         assert_eq!(say(day(11, 23), day(12, 23)), None);
 
         let dir = std::env::temp_dir().join(format!("deck-export-{}", std::process::id()));
-        let text = std::fs::read_to_string(d.export(&dir).expect("export")).expect("read");
-        assert!(text.starts_with("\u{feff}Data;Descrição;Categoria;Valor\n02/11/2026;\"a;b\";Casa;-80,00\n"), "{text}");
-        assert!(text.contains("02/11/2026;\"a;b\";Entrada;1,00") && text.lines().count() == 5);
+        let text = std::fs::read_to_string(d.export(&dir, (';', ',')).expect("export")).expect("read");
+        assert!(text.starts_with("\u{feff}Data;Descrição;Categoria;Valor\n2026-11-02;\"a;b\";Casa;-80,00\n"), "{text}");
+        assert!(text.contains("2026-11-02;\"a;b\";Entrada;1,00") && text.lines().count() == 5);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

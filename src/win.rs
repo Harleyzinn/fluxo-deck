@@ -15,6 +15,15 @@ mod imp {
         FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
 
+    /// "Animation effects" in the Windows settings.
+    pub fn animations() -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+        let mut on: i32 = 1;
+        // SAFETY: this action writes one BOOL, which `on` is.
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+        on != 0
+    }
+
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE: &str = "Fluxo Deck";
 
@@ -99,7 +108,7 @@ mod imp {
             // SAFETY: NUL-terminated strings.
             unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr()) }
         };
-        if rc == 0 { Ok(()) } else { Err(format!("erro {rc} do Windows")) }
+        if rc == 0 { Ok(()) } else { Err(trf!("erro {rc} do Windows", "Windows error {rc}")) }
     }
 
     /// Time since the last keyboard/mouse input anywhere in Windows.
@@ -113,6 +122,25 @@ mod imp {
             // both are 32-bit tick counts, so the wrapping difference stays right after 49 days
             Duration::from_millis(u64::from(GetTickCount().wrapping_sub(i.dwTime)))
         }
+    }
+
+    /// First installs start in the language Windows shows.
+    pub fn portuguese() -> bool {
+        // SAFETY: no preconditions. The low 10 bits are the language, whatever the country.
+        unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x16 }
+    }
+
+    /// (column separator, decimal separator) that Excel expects on this PC.
+    pub fn csv_format() -> (char, char) {
+        use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SDECIMAL, LOCALE_SLIST};
+        let first = |what, default| {
+            let mut buf = [0u16; 8];
+            // SAFETY: the buffer length is passed in; a null name means the user's own locale.
+            let n = unsafe { GetLocaleInfoEx(std::ptr::null(), what, buf.as_mut_ptr(), buf.len() as i32) };
+            let c = char::decode_utf16(buf).next().and_then(Result::ok);
+            c.filter(|c| n > 1 && c.is_ascii()).unwrap_or(default)
+        };
+        (first(LOCALE_SLIST, ';'), first(LOCALE_SDECIMAL, ','))
     }
 
     /// Ask a program's windows to close, or end it at once with `force`. `name` is what the list showed:
@@ -140,14 +168,17 @@ mod imp {
             1
         }
         if pid == std::process::id() {
-            return Err("Para fechar o Deck, use Sair".into());
+            return Err(tr!("Para fechar o Deck, use Sair", "To close the Deck, use Quit").into());
         }
         // SAFETY: the handle is checked and closed once; the buffer length is passed in and comes back.
         unsafe {
             let rights = PROCESS_QUERY_LIMITED_INFORMATION | if force { PROCESS_TERMINATE } else { 0 };
             let h = OpenProcess(rights, 0, pid);
             if h.is_null() {
-                return Err(format!("O Windows não deixa fechar {name}, ou ele já fechou"));
+                return Err(trf!(
+                    "O Windows não deixa fechar {name}, ou ele já fechou",
+                    "Windows does not allow closing {name}, or it already closed"
+                ));
             }
             let mut buf = [0u16; 1024];
             let mut n = buf.len() as u32;
@@ -159,13 +190,20 @@ mod imp {
                     if TerminateProcess(h, 1) != 0 {
                         Ok(())
                     } else {
-                        Err(format!("Não consegui encerrar {name}"))
+                        Err(trf!("Não consegui encerrar {name}", "Could not end {name}"))
                     }
                 }
                 Ok(()) => {
                     let mut data = (pid, 0u32);
                     EnumWindows(Some(ask), &raw mut data as LPARAM);
-                    if data.1 > 0 { Ok(()) } else { Err(format!("{name} não tem janela para fechar; use Forçar")) }
+                    if data.1 > 0 {
+                        Ok(())
+                    } else {
+                        Err(trf!(
+                            "{name} não tem janela para fechar; use Forçar",
+                            "{name} has no window to close; use Force"
+                        ))
+                    }
                 }
             };
             CloseHandle(h);
@@ -176,11 +214,14 @@ mod imp {
     fn may_close(path: &str, name: &str, windows: &str) -> Result<(), String> {
         let (path, windows) = (path.to_lowercase(), windows.to_lowercase());
         if path.rsplit('\\').next() != Some(name.to_lowercase().as_str()) {
-            return Err(format!("{name} já fechou"));
+            return Err(trf!("{name} já fechou", "{name} already closed"));
         }
         // ending one of these can take the whole PC down
         if windows.is_empty() || path.starts_with(&format!("{windows}\\")) {
-            return Err(format!("{name} faz parte do Windows, então não mexo nele"));
+            return Err(trf!(
+                "{name} faz parte do Windows, então não mexo nele",
+                "{name} is part of Windows, so I leave it alone"
+            ));
         }
         Ok(())
     }
@@ -225,8 +266,12 @@ mod imp {
             .args(["/s", "/t", "0"])
             .creation_flags(CREATE_NO_WINDOW)
             .status()
-            .map_err(|e| format!("Não consegui desligar o PC: {e}"))?;
-        if status.success() { Ok(()) } else { Err("O Windows não deixou desligar o PC".into()) }
+            .map_err(|e| trf!("Não consegui desligar o PC: {e}", "Could not shut down the PC: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(tr!("O Windows não deixou desligar o PC", "Windows did not allow shutting down the PC").into())
+        }
     }
 
     pub fn lock_pc() -> bool {
@@ -309,7 +354,7 @@ mod imp {
                 }
                 OpenClipboard(std::ptr::null_mut()) != 0
             }) {
-                return Err("a área de transferência está ocupada".into());
+                return Err(tr!("a área de transferência está ocupada", "the clipboard is busy").into());
             }
             EmptyClipboard();
             // the marks go first: if one fails, the secret is not copied at all
@@ -322,7 +367,7 @@ mod imp {
             .all(|f| put(RegisterClipboardFormatW(wide(f).as_ptr()), &0u32.to_le_bytes()))
                 && put(CF_UNICODETEXT, &bytes);
             CloseClipboard();
-            if ok { Ok(()) } else { Err("não consegui copiar a senha".into()) }
+            if ok { Ok(()) } else { Err(tr!("não consegui copiar a senha", "could not copy the password").into()) }
         }
     }
 
@@ -348,7 +393,7 @@ mod imp {
                 .spawn()
                 .expect("spawn");
             assert!(close_program(child.id(), "outro.exe", true).is_err());
-            assert!(close_program(child.id(), &name, false).is_err_and(|e| e.contains("Forçar")));
+            assert!(close_program(child.id(), &name, false).is_err_and(|e| e.contains(tr!("Forçar", "Force"))));
             assert!(child.try_wait().expect("wait").is_none());
             assert_eq!(close_program(child.id(), &name, true), Ok(()));
             assert_eq!(child.wait().expect("wait").code(), Some(1));
@@ -401,7 +446,7 @@ mod imp {
         false
     }
     pub fn set_autostart(_: bool) -> Result<(), String> {
-        Err("só no Windows".into())
+        Err(tr!("só no Windows", "only on Windows").into())
     }
     pub fn idle() -> Duration {
         Duration::ZERO
@@ -412,17 +457,26 @@ mod imp {
     pub fn foreground() -> Option<(u32, bool)> {
         None
     }
+    pub fn portuguese() -> bool {
+        true
+    }
+    pub fn animations() -> bool {
+        true
+    }
+    pub fn csv_format() -> (char, char) {
+        (';', ',')
+    }
     pub fn close_program(_: u32, _: &str, _: bool) -> Result<(), String> {
-        Err("só no Windows".into())
+        Err(tr!("só no Windows", "only on Windows").into())
     }
     pub fn shut_down() -> Result<(), String> {
-        Err("só no Windows".into())
+        Err(tr!("só no Windows", "only on Windows").into())
     }
     pub fn password(_: usize) -> Option<String> {
         None
     }
     pub fn copy_secret(_: &str) -> Result<(), String> {
-        Err("só no Windows".into())
+        Err(tr!("só no Windows", "only on Windows").into())
     }
 }
 

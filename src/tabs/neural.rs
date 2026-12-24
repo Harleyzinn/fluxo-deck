@@ -48,11 +48,11 @@ impl NeuralState {
 
     pub fn state_label(&self) -> &'static str {
         if self.snap.playing {
-            "treinando…"
+            tr!("treinando…", "training…")
         } else if self.snap.converged {
-            "convergiu"
+            tr!("convergiu", "converged")
         } else {
-            "pausado"
+            tr!("pausado", "paused")
         }
     }
 
@@ -72,7 +72,13 @@ impl NeuralState {
 
     pub fn summary(&self) -> String {
         let m = &self.snap.last;
-        format!("época {} · loss {:.3} · acc {:.0}%", self.snap.epoch, m.test_loss, m.test_acc * 100.0)
+        trf!(
+            "época {} · loss {:.3} · acc {:.0}%",
+            "epoch {} · loss {:.3} · acc {:.0}%",
+            self.snap.epoch,
+            m.test_loss,
+            m.test_acc * 100.0
+        )
     }
 
     /// Paint decision map + data points into `rect`. Returns hovered data coords.
@@ -155,44 +161,46 @@ impl NeuralState {
         // explicit slider track width: leave room for the label and the value box
         ui.spacing_mut().slider_width = (ui.available_width() - 190.0).clamp(60.0, 200.0);
         let mut regenerate = false;
-        theme::titled_card(ui, p, "Treino", |ui| {
+        theme::titled_card(ui, p, tr!("Treino", "Training"), |ui| {
             ui.horizontal(|ui| {
                 let playing = self.snap.playing;
-                let label = if playing { "Pausar" } else { "Treinar" };
+                let label = if playing { tr!("Pausar", "Pause") } else { tr!("Treinar", "Train") };
                 if ui.add(egui::Button::new(label).fill(p.accent.gamma_multiply(0.3))).clicked() {
                     self.worker.send(Cmd::Play(!playing));
                 }
-                if ui.button("Passo").clicked() {
+                if ui.button(tr!("Passo", "Step")).clicked() {
                     self.worker.send(Cmd::Step);
                 }
                 if ui.button("Reset").clicked() {
                     self.worker.send(Cmd::Reset);
                 }
             });
-            ui.add(egui::Slider::new(&mut cfg.speed, 1..=100).text("passos/frame").logarithmic(true));
+            ui.add(
+                egui::Slider::new(&mut cfg.speed, 1..=100).text(tr!("passos/frame", "steps/frame")).logarithmic(true),
+            );
             theme::caption(ui, p, self.state_label());
         });
         ui.add_space(4.0);
-        theme::titled_card(ui, p, "Dados", |ui| {
+        theme::titled_card(ui, p, tr!("Dados", "Data"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for d in Dataset::ALL {
                     ui.selectable_value(&mut cfg.dataset, d, d.label());
                 }
             });
-            ui.add(egui::Slider::new(&mut cfg.noise, 0.0..=0.5).text("ruído"));
-            ui.add(egui::Slider::new(&mut cfg.samples, 50..=600).text("amostras"));
+            ui.add(egui::Slider::new(&mut cfg.noise, 0.0..=0.5).text(tr!("ruído", "noise")));
+            ui.add(egui::Slider::new(&mut cfg.samples, 50..=600).text(tr!("amostras", "samples")));
             ui.horizontal(|ui| {
-                if ui.button("Gerar de novo").clicked() {
+                if ui.button(tr!("Gerar de novo", "Generate again")).clicked() {
                     regenerate = true;
                 }
-                theme::caption(ui, p, format!("semente {}", cfg.seed));
+                theme::caption(ui, p, trf!("semente {}", "seed {}", cfg.seed));
             });
-            ui.checkbox(&mut self.show_test, "mostrar pontos de teste");
+            ui.checkbox(&mut self.show_test, tr!("mostrar pontos de teste", "show test points"));
         });
         ui.add_space(4.0);
-        theme::titled_card(ui, p, "Rede", |ui| {
+        theme::titled_card(ui, p, tr!("Rede", "Network"), |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("Camadas ocultas: {}", cfg.hidden.len()));
+                ui.label(trf!("Camadas ocultas: {}", "Hidden layers: {}", cfg.hidden.len()));
                 if ui.add_enabled(!cfg.hidden.is_empty(), egui::Button::new("-").small()).clicked() {
                     cfg.hidden.pop();
                 }
@@ -201,21 +209,27 @@ impl NeuralState {
                 }
             });
             for (i, h) in cfg.hidden.iter_mut().enumerate() {
-                ui.add(egui::Slider::new(h, 1..=MAX_NEURONS).text(format!("camada {}", i + 1)));
+                ui.add(egui::Slider::new(h, 1..=MAX_NEURONS).text(trf!("camada {}", "layer {}", i + 1)));
             }
-            egui::ComboBox::from_label("ativação").selected_text(cfg.activation.label()).show_ui(ui, |ui| {
-                for a in Activation::ALL {
-                    ui.selectable_value(&mut cfg.activation, a, a.label());
-                }
-            });
+            egui::ComboBox::from_label(tr!("ativação", "activation")).selected_text(cfg.activation.label()).show_ui(
+                ui,
+                |ui| {
+                    for a in Activation::ALL {
+                        ui.selectable_value(&mut cfg.activation, a, a.label());
+                    }
+                },
+            );
         });
         ui.add_space(4.0);
-        theme::titled_card(ui, p, "Otimização", |ui| {
-            egui::ComboBox::from_label("otimizador").selected_text(cfg.optimizer.label()).show_ui(ui, |ui| {
-                for o in Optimizer::ALL {
-                    ui.selectable_value(&mut cfg.optimizer, o, o.label());
-                }
-            });
+        theme::titled_card(ui, p, tr!("Otimização", "Optimization"), |ui| {
+            egui::ComboBox::from_label(tr!("otimizador", "optimizer")).selected_text(cfg.optimizer.label()).show_ui(
+                ui,
+                |ui| {
+                    for o in Optimizer::ALL {
+                        ui.selectable_value(&mut cfg.optimizer, o, o.label());
+                    }
+                },
+            );
             ui.add(egui::Slider::new(&mut cfg.lr, 0.0005..=1.0).logarithmic(true).text("learning rate"));
             ui.add(egui::Slider::new(&mut cfg.batch, 1..=100).text("batch"));
             ui.add(egui::Slider::new(&mut cfg.l2, 0.0..=0.05).text("L2"));
@@ -250,13 +264,13 @@ impl NeuralState {
         theme::card(ui, p, |ui| {
             ui.set_width(w - frame_pad);
             ui.horizontal_wrapped(|ui| {
-                stat(ui, p, "ÉPOCA", tr.epoch.to_string(), p.text);
-                stat(ui, p, "PASSOS", tr.steps.to_string(), p.text);
-                stat(ui, p, "LOSS TREINO", format!("{:.4}", m.train_loss), p.accent);
-                stat(ui, p, "LOSS TESTE", format!("{:.4}", m.test_loss), p.muted);
-                stat(ui, p, "ACC TREINO", format!("{:.1}%", m.train_acc * 100.0), p.accent);
-                stat(ui, p, "ACC TESTE", format!("{:.1}%", m.test_acc * 100.0), p.muted);
-                stat(ui, p, "PARÂMETROS", tr.net.params.len().to_string(), p.muted);
+                stat(ui, p, tr!("ÉPOCA", "EPOCH"), tr.epoch.to_string(), p.text);
+                stat(ui, p, tr!("PASSOS", "STEPS"), tr.steps.to_string(), p.text);
+                stat(ui, p, tr!("LOSS TREINO", "TRAIN LOSS"), format!("{:.4}", m.train_loss), p.accent);
+                stat(ui, p, tr!("LOSS TESTE", "TEST LOSS"), format!("{:.4}", m.test_loss), p.muted);
+                stat(ui, p, tr!("ACC TREINO", "TRAIN ACC"), format!("{:.1}%", m.train_acc * 100.0), p.accent);
+                stat(ui, p, tr!("ACC TESTE", "TEST ACC"), format!("{:.1}%", m.test_acc * 100.0), p.muted);
+                stat(ui, p, tr!("PARÂMETROS", "PARAMETERS"), tr.net.params.len().to_string(), p.muted);
             });
             if let Some(s) = &tr.error {
                 ui.label(RichText::new(s).color(p.danger));
@@ -302,7 +316,7 @@ impl NeuralState {
             theme::titled_card(&mut cols[0], p, "Loss", |ui| {
                 curves(ui, "nn_loss", plots_h, p, hist(|m| m.train_loss), hist(|m| m.test_loss), None);
             });
-            theme::titled_card(&mut cols[1], p, "Acurácia", |ui| {
+            theme::titled_card(&mut cols[1], p, tr!("Acurácia", "Accuracy"), |ui| {
                 curves(ui, "nn_acc", plots_h, p, hist(|m| m.train_acc), hist(|m| m.test_acc), Some((0.0, 1.0)));
             });
         });
@@ -339,8 +353,8 @@ fn curves(
     }
     let (c1, c2) = (p.accent, p.muted);
     plot.show(ui, |pu| {
-        pu.line(Line::new("treino", PlotPoints::from_iter(train)).color(c1).width(2.0));
-        pu.line(Line::new("teste", PlotPoints::from_iter(test)).color(c2).width(2.0));
+        pu.line(Line::new(tr!("treino", "train"), PlotPoints::from_iter(train)).color(c1).width(2.0));
+        pu.line(Line::new(tr!("teste", "test"), PlotPoints::from_iter(test)).color(c2).width(2.0));
     });
 }
 
@@ -381,11 +395,11 @@ fn paint_net(ui: &mut Ui, rect: Rect, p: &Palette, net: &Mlp, probe: [f64; 2]) -
     // layer captions
     for c in 0..ncols {
         let t = if c == 0 {
-            "entrada".to_string()
+            tr!("entrada", "input").to_string()
         } else if c == ncols - 1 {
-            "saída".to_string()
+            tr!("saída", "output").to_string()
         } else {
-            format!("oculta {c}")
+            trf!("oculta {c}", "hidden {c}")
         };
         painter.text(
             pos2(inner.left() + col_gap * c as f32, rect.top() + 8.0),
@@ -420,7 +434,7 @@ fn paint_net(ui: &mut Ui, rect: Rect, p: &Palette, net: &Mlp, probe: [f64; 2]) -
     if let Some((_, l, j, i)) = best {
         let w = net.weight(l, j, i);
         painter.line_segment([pos(l, i), pos(l + 1, j)], Stroke::new(3.0, p.text));
-        tip = Some(format!("peso {w:+.4}"));
+        tip = Some(trf!("peso {w:+.4}", "weight {w:+.4}"));
     }
 
     // nodes, coloured by activation at the probe point
@@ -460,7 +474,7 @@ fn paint_net(ui: &mut Ui, rect: Rect, p: &Palette, net: &Mlp, probe: [f64; 2]) -
                 painter.text(
                     center + vec2(0.0, radius + 10.0),
                     Align2::CENTER_CENTER,
-                    "P(branco)",
+                    tr!("P(branco)", "P(white)"),
                     FontId::proportional(10.0),
                     p.muted,
                 );
@@ -470,7 +484,10 @@ fn paint_net(ui: &mut Ui, rect: Rect, p: &Palette, net: &Mlp, probe: [f64; 2]) -
     painter.text(
         pos2(rect.left() + 4.0, rect.bottom() - 2.0),
         Align2::LEFT_BOTTOM,
-        "cor da aresta: sinal · espessura: |peso| · nós: ativação sob o mouse no mapa",
+        tr!(
+            "cor da aresta: sinal · espessura: |peso| · nós: ativação sob o mouse no mapa",
+            "edge color: sign · thickness: |weight| · nodes: activation under the mouse on the map"
+        ),
         FontId::proportional(10.0),
         p.muted,
     );

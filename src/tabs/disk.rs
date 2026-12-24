@@ -51,7 +51,7 @@ impl DiskState {
 
     fn save_cfg(&mut self) {
         if let Err(e) = store::save_atomic(&self.cfg_path, &self.cfg) {
-            self.msg = Some((format!("Falha ao salvar: {e}"), true));
+            self.msg = Some((trf!("Falha ao salvar: {e}", "Could not save: {e}"), true));
         }
     }
 
@@ -80,18 +80,23 @@ impl DiskState {
         match job.rx.try_recv() {
             Ok(Ok(r)) => {
                 if let Err(e) = store::save_atomic(&self.dir.join(disk::cache_name(&r.root)), &r) {
-                    self.msg = Some((format!("Scan ok, mas não salvei o cache: {e}"), true));
+                    self.msg = Some((
+                        trf!("Scan ok, mas não salvei o cache: {e}", "Scan done, but the cache was not saved: {e}"),
+                        true,
+                    ));
                 }
                 self.job = None;
                 self.set_report(r);
             }
             Ok(Err(e)) => {
-                self.msg = (e != "cancelado").then(|| (format!("Scan falhou: {e}"), true));
+                self.msg =
+                    (e != tr!("cancelado", "cancelled")).then(|| (trf!("Scan falhou: {e}", "Scan failed: {e}"), true));
                 self.job = None;
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
-                self.msg = Some(("O scan terminou sem resultado.".into(), true));
+                self.msg =
+                    Some((tr!("O scan terminou sem resultado.", "The scan finished without a result.").into(), true));
                 self.job = None;
             }
         }
@@ -100,7 +105,14 @@ impl DiskState {
     fn load_cached(&mut self, root: &str) {
         let l = store::load_or_default::<Report>(&self.dir.join(disk::cache_name(&norm(root))));
         if l.value.folders.is_empty() {
-            self.msg = Some(("Nenhum scan salvo para este disco. Clique em Escanear.".into(), false));
+            self.msg = Some((
+                tr!(
+                    "Nenhum scan salvo para este disco. Clique em Escanear.",
+                    "No saved scan for this drive. Click Scan."
+                )
+                .into(),
+                false,
+            ));
         } else {
             self.set_report(l.value);
         }
@@ -129,10 +141,10 @@ impl DiskState {
 
     fn drives_ui(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
-        theme::titled_card(ui, &p, "Discos", |ui| {
+        theme::titled_card(ui, &p, tr!("Discos", "Drives"), |ui| {
             if cx.sys.disks.is_empty() {
                 ui.ctx().request_repaint_after(Duration::from_millis(500)); // sampler stays silent on this tab
-                theme::caption(ui, &p, "coletando…");
+                theme::caption(ui, &p, tr!("coletando…", "collecting…"));
             }
             let mut act: Option<(String, bool)> = None; // (root, scan?)
             for d in &cx.sys.disks {
@@ -144,18 +156,19 @@ impl DiskState {
                     theme::caption(
                         ui,
                         &p,
-                        format!(
+                        trf!(
                             "{} usados de {} ({u:.0}%) · {} livres",
+                            "{} used of {} ({u:.0}%) · {} free",
                             theme::fmt_bytes(used),
                             theme::fmt_bytes(d.total),
                             theme::fmt_bytes(d.avail)
                         ),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(self.job.is_none(), egui::Button::new("Escanear")).clicked() {
+                        if ui.add_enabled(self.job.is_none(), egui::Button::new(tr!("Escanear", "Scan"))).clicked() {
                             act = Some((root.clone(), true));
                         }
-                        if ui.button("Ver último").clicked() {
+                        if ui.button(tr!("Ver último", "See last")).clicked() {
                             act = Some((root.clone(), false));
                         }
                     });
@@ -181,27 +194,44 @@ impl DiskState {
                         .hint_text(r"Pasta ou disco, ex.: C:\Users")
                         .desired_width(260.0),
                 );
-                if ui.add_enabled(self.job.is_none(), egui::Button::new("Escanear pasta")).clicked() {
+                if ui.add_enabled(self.job.is_none(), egui::Button::new(tr!("Escanear pasta", "Scan folder"))).clicked()
+                {
                     let r = self.root_input.clone();
                     self.start(ui.ctx(), &r);
                 }
-                if ui.checkbox(&mut self.cfg.admin, "Administrador (WizTree: leitura rápida da MFT)").changed() {
+                if ui
+                    .checkbox(
+                        &mut self.cfg.admin,
+                        tr!(
+                            "Administrador (WizTree: leitura rápida da MFT)",
+                            "Administrator (WizTree: fast MFT reading)"
+                        ),
+                    )
+                    .changed()
+                {
                     self.save_cfg();
                 }
             });
             match &self.wiz {
-                Some(w) => theme::caption(ui, p, format!("WizTree detectado: {}", w.display())),
+                Some(w) => theme::caption(ui, p, trf!("WizTree detectado: {}", "WizTree found: {}", w.display())),
                 None => {
                     ui.horizontal_wrapped(|ui| {
-                        theme::caption(ui, p, "WizTree não encontrado: usando o scanner interno (mais lento).");
-                        if ui.small_button("Baixar WizTree").clicked() {
+                        theme::caption(
+                            ui,
+                            p,
+                            tr!(
+                                "WizTree não encontrado: usando o scanner interno (mais lento).",
+                                "WizTree not found: using the built-in scanner (slower)."
+                            ),
+                        );
+                        if ui.small_button(tr!("Baixar WizTree", "Download WizTree")).clicked() {
                             let _ = open::that_detached(wiztree::DOWNLOAD_URL);
                         }
                     });
                 }
             }
             ui.horizontal(|ui| {
-                theme::caption(ui, p, "Caminho do WizTree64.exe (opcional)");
+                theme::caption(ui, p, tr!("Caminho do WizTree64.exe (opcional)", "Path to WizTree64.exe (optional)"));
                 let r = ui.add(egui::TextEdit::singleline(&mut self.cfg.wiztree_path).desired_width(300.0));
                 if r.lost_focus() {
                     self.wiz = wiztree::detect(&self.cfg.wiztree_path);
@@ -210,14 +240,16 @@ impl DiskState {
             });
             if let Some(j) = &self.job {
                 let what = match j.phase.load(Relaxed) {
-                    scan::PHASE_WIZTREE => "WizTree escaneando".to_string(),
-                    scan::PHASE_PARSE => format!("lendo o CSV: {} linhas", j.rows.load(Relaxed)),
-                    _ => format!("scanner interno: {} arquivos", j.rows.load(Relaxed)),
+                    scan::PHASE_WIZTREE => tr!("WizTree escaneando", "WizTree scanning").to_string(),
+                    scan::PHASE_PARSE => {
+                        trf!("lendo o CSV: {} linhas", "reading the CSV: {} rows", j.rows.load(Relaxed))
+                    }
+                    _ => trf!("scanner interno: {} arquivos", "built-in scanner: {} files", j.rows.load(Relaxed)),
                 };
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new());
                     ui.label(format!("{} · {what} · {}s", j.root, j.started.elapsed().as_secs()));
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr!("Cancelar", "Cancel")).clicked() {
                         j.cancel.store(true, Relaxed);
                     }
                 });
@@ -230,10 +262,11 @@ impl DiskState {
         theme::caption(
             ui,
             p,
-            format!(
+            trf!(
                 "{} · {} · {} em {} arquivos · {}",
+                "{} · {} · {} in {} files · {}",
                 rep.root,
-                rep.source,
+                crate::lang::named(&rep.source),
                 theme::fmt_bytes(rep.total),
                 rep.files,
                 rep.scanned_at
@@ -251,7 +284,7 @@ impl DiskState {
                 }
             }
             if let Some(par) = self.tree.nodes[self.cur].parent
-                && ui.small_button("Subir").clicked()
+                && ui.small_button(tr!("Subir", "Up")).clicked()
             {
                 go = Some(par);
             }
@@ -265,7 +298,7 @@ impl DiskState {
             click = self.treemap(ui, p, vec2(ui.available_width(), h));
             self.actions_ui(ui, p);
             let ui = &mut c[1];
-            theme::titled_card(ui, p, "Maiores pastas", |ui| {
+            theme::titled_card(ui, p, tr!("Maiores pastas", "Largest folders"), |ui| {
                 let mut idx: Vec<usize> = (1..self.tree.nodes.len()).collect();
                 idx.sort_by_key(|&i| std::cmp::Reverse(self.tree.nodes[i].size));
                 for &i in idx.iter().take(12) {
@@ -277,7 +310,7 @@ impl DiskState {
                 }
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, p, "Maiores arquivos", |ui| {
+            theme::titled_card(ui, p, tr!("Maiores arquivos", "Largest files"), |ui| {
                 for (path, size) in rep.top_files.iter().take(12) {
                     let sel = self.selected.as_deref() == Some(path.as_str());
                     if ui.selectable_label(sel, format!("{}   {path}", theme::fmt_bytes(*size))).clicked() {
@@ -286,7 +319,7 @@ impl DiskState {
                 }
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, p, "Tipos de arquivo", |ui| ext_bar(ui, p, &rep));
+            theme::titled_card(ui, p, tr!("Tipos de arquivo", "File types"), |ui| ext_bar(ui, p, &rep));
         });
         if let Some(i) = click.or(go) {
             self.cur = i;
@@ -330,14 +363,22 @@ impl DiskState {
         let cur_path = self.tree.nodes[self.cur].path.clone();
         if let Some(h) = hover {
             let it = &items[h];
-            let path =
-                it.child.map_or_else(|| format!("{cur_path}  (arquivos soltos)"), |c| self.tree.nodes[c].path.clone());
+            let path = it.child.map_or_else(
+                || trf!("{cur_path}  (arquivos soltos)", "{cur_path}  (loose files)"),
+                |c| self.tree.nodes[c].path.clone(),
+            );
             let text = format!("{path}\n{} ({:.1}%)", theme::fmt_bytes(it.size), 100.0 * it.size as f32 / total as f32);
             let resp2 = resp.clone();
             resp2.on_hover_text_at_pointer(text);
         }
         if items.is_empty() {
-            painter.text(rect.center(), Align2::CENTER_CENTER, "pasta vazia", FontId::proportional(14.0), p.muted);
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                tr!("pasta vazia", "empty folder"),
+                FontId::proportional(14.0),
+                p.muted,
+            );
         }
         resp.clicked().then_some(hover).flatten().and_then(|h| items[h].child)
     }
@@ -348,17 +389,19 @@ impl DiskState {
         theme::card(ui, p, |ui| {
             ui.label(RichText::new(&sel).monospace());
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(self.wiz.is_some(), egui::Button::new("Abrir no WizTree")).clicked()
+                if ui
+                    .add_enabled(self.wiz.is_some(), egui::Button::new(tr!("Abrir no WizTree", "Open in WizTree")))
+                    .clicked()
                     && let Some(w) = &self.wiz
                 {
                     disk::open_in_wiztree(w, &sel);
                 }
-                if ui.button("Mostrar no Explorador").clicked() {
+                if ui.button(tr!("Mostrar no Explorador", "Show in Explorer")).clicked() {
                     disk::show_in_explorer(&sel);
                 }
-                if ui.button("Mover para a Lixeira").clicked() {
+                if ui.button(tr!("Mover para a Lixeira", "Move to the Recycle Bin")).clicked() {
                     match disk::trash_refusal(&sel, &disk::protected_paths(), &disk::exact_paths()) {
-                        Some(why) => self.msg = Some((format!("Bloqueado: {why}."), true)),
+                        Some(why) => self.msg = Some((trf!("Bloqueado: {why}.", "Blocked: {why}."), true)),
                         None => self.confirm = Some(sel.clone()),
                     }
                 }
@@ -369,7 +412,7 @@ impl DiskState {
     fn confirm_ui(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(path) = self.confirm.clone() else { return };
         let mut close = false;
-        egui::Window::new("Mover para a Lixeira?")
+        egui::Window::new(tr!("Mover para a Lixeira?", "Move to the Recycle Bin?"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -378,20 +421,20 @@ impl DiskState {
                 theme::caption(
                     ui,
                     p,
-                    "O item vai para a Lixeira do Windows e pode ser restaurado de lá. Não é exclusão permanente.",
+                    tr!("O item vai para a Lixeira do Windows e pode ser restaurado de lá. Não é exclusão permanente.", "The item goes to the Windows Recycle Bin and can be restored from there. It is not deleted permanently."),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Mover para a Lixeira").clicked() {
+                    if ui.button(tr!("Mover para a Lixeira", "Move to the Recycle Bin")).clicked() {
                         self.msg = Some(match disk::move_to_trash(&path) {
                             Ok(()) => (
-                                format!("Movido para a Lixeira: {path}. Escaneie de novo para atualizar os números."),
+                                trf!("Movido para a Lixeira: {path}. Escaneie de novo para atualizar os números.", "Moved to the Recycle Bin: {path}. Scan again to update the numbers."),
                                 false,
                             ),
-                            Err(e) => (format!("Não movido: {e}"), true),
+                            Err(e) => (trf!("Não movido: {e}", "Not moved: {e}"), true),
                         });
                         close = true;
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr!("Cancelar", "Cancel")).clicked() {
                         close = true;
                     }
                 });
@@ -405,7 +448,7 @@ impl DiskState {
 fn ext_bar(ui: &mut Ui, p: &Palette, rep: &Report) {
     let sum: u64 = rep.by_ext.iter().map(|e| e.1).sum();
     if sum == 0 {
-        theme::caption(ui, p, "sem dados");
+        theme::caption(ui, p, tr!("sem dados", "no data"));
         return;
     }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
@@ -425,19 +468,19 @@ fn ext_bar(ui: &mut Ui, p: &Palette, rep: &Report) {
 #[allow(dead_code)] // wired into Home by the integrator
 pub fn disk_card(ui: &mut Ui, cx: &Cx) -> bool {
     let p = cx.pal;
-    theme::titled_card(ui, &p, "Discos", |ui| {
+    theme::titled_card(ui, &p, tr!("Discos", "Drives"), |ui| {
         if cx.sys.disks.is_empty() {
-            theme::caption(ui, &p, "coletando…");
+            theme::caption(ui, &p, tr!("coletando…", "collecting…"));
         }
         for d in cx.sys.disks.iter().take(4) {
             let u = pct(d.total.saturating_sub(d.avail), d.total);
             ui.horizontal(|ui| {
                 ui.label(&d.label);
-                theme::caption(ui, &p, format!("{u:.0}% · {} livres", theme::fmt_bytes(d.avail)));
+                theme::caption(ui, &p, trf!("{u:.0}% · {} livres", "{u:.0}% · {} free", theme::fmt_bytes(d.avail)));
             });
             theme::hbar(ui, &p, u / 100.0, p.gauge(u), 6.0);
         }
         ui.add_space(2.0);
-        ui.button("Abrir Disco").clicked()
+        ui.button(tr!("Abrir Disco", "Open Disk")).clicked()
     })
 }

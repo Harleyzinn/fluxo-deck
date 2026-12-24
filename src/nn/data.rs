@@ -66,10 +66,10 @@ impl Dataset {
     pub fn label(self) -> &'static str {
         match self {
             Dataset::Xor => "XOR",
-            Dataset::Circle => "Círculo",
-            Dataset::Moons => "Duas luas",
-            Dataset::Spiral => "Espiral",
-            Dataset::Gaussians => "Gaussianas",
+            Dataset::Circle => tr!("Círculo", "Circle"),
+            Dataset::Moons => tr!("Duas luas", "Two moons"),
+            Dataset::Spiral => tr!("Espiral", "Spiral"),
+            Dataset::Gaussians => tr!("Gaussianas", "Gaussians"),
         }
     }
 }

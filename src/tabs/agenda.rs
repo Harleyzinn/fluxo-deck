@@ -15,6 +15,7 @@ use std::time::{Duration as StdDuration, Instant};
 const SAVE_DEBOUNCE: StdDuration = StdDuration::from_millis(700);
 /// How late a reminder may still be shown.
 const LATE_MIN: i64 = 12 * 60;
+const SNOOZE_MIN: i64 = 10;
 const REPEATS: [&str; 5] = ["Não repete", "Diário", "Semanal", "Mensal", "Anual"];
 
 /// One occurrence of an event on a given date.
@@ -56,6 +57,8 @@ pub struct AgendaState {
     sel: NaiveDate,
     form: Option<Form>,
     pub alert: Option<String>,
+    /// titles of the reminders in the banner, to show them again later
+    alert_titles: Vec<String>,
     ftx: Sender<FeedCmd>,
     frx: Receiver<FeedResult>,
     feed_err: Option<String>,
@@ -101,6 +104,7 @@ impl AgendaState {
             sel: today,
             form: None,
             alert: None,
+            alert_titles: vec![],
             ftx,
             frx,
             feed_err: None,
@@ -137,7 +141,7 @@ impl AgendaState {
             }
             Err(e) => {
                 self.dirty_since = Some(Instant::now());
-                Some(format!("Falha ao salvar agenda: {e}"))
+                Some(trf!("Falha ao salvar agenda: {e}", "Could not save the calendar: {e}"))
             }
         }
     }
@@ -210,6 +214,9 @@ impl AgendaState {
     pub fn tick(&mut self, now: DateTime<Local>, notify: bool) {
         let (today, now) = (now.date_naive(), now.naive_local());
         let mut fire = vec![];
+        for (_, title) in self.data.snoozed.extract_if(.., |s| s.0 <= now) {
+            fire.push((None, trf!("{title} · adiado", "{title} · snoozed"), title));
+        }
         for o in self.range(today - Duration::days(1), today + Duration::days(1)) {
             let (Some(t), Some(m)) = (o.time, o.remind) else { continue };
             let start = o.date.and_time(t);
@@ -223,21 +230,25 @@ impl AgendaState {
             {
                 let left = (start - now).num_minutes();
                 let when = if left > 0 {
-                    format!("em {left} min ({})", t.format("%H:%M"))
+                    trf!("em {left} min ({})", "in {left} min ({})", t.format("%H:%M"))
                 } else if left < -1 {
-                    format!("era às {}", t.format("%H:%M"))
+                    trf!("era às {}", "was at {}", t.format("%H:%M"))
                 } else {
-                    format!("agora ({})", t.format("%H:%M"))
+                    trf!("agora ({})", "now ({})", t.format("%H:%M"))
                 };
-                fire.push((key, format!("{} · {when}", o.title)));
+                fire.push((Some(key), format!("{} · {when}", o.title), o.title));
             }
         }
         let yesterday = (today - Duration::days(1)).to_string();
         let before = self.data.fired.len();
         self.data.fired.retain(|k| k.get(..10).is_some_and(|d| d >= yesterday.as_str()));
         let mut changed = before != self.data.fired.len();
-        for (key, text) in fire {
-            self.data.fired.push(key);
+        if self.alert.is_none() {
+            self.alert_titles.clear();
+        }
+        for (key, text, title) in fire {
+            self.data.fired.extend(key);
+            self.alert_titles.push(title);
             // two at the same moment are both shown
             self.alert = Some(match self.alert.take() {
                 Some(old) => format!("{old}\n{text}"),
@@ -257,6 +268,9 @@ impl AgendaState {
     pub fn next_deadline(&self, now: DateTime<Local>) -> StdDuration {
         let (today, now) = (now.date_naive(), now.naive_local());
         let mut best = StdDuration::from_secs(1800);
+        for (at, _) in &self.data.snoozed {
+            best = best.min((*at - now).to_std().unwrap_or_default() + StdDuration::from_millis(50));
+        }
         for o in self.range(today, today + Duration::days(1)) {
             let (Some(t), Some(m)) = (o.time, o.remind) else { continue };
             let key = format!("{}|{}|{}", o.date, o.key_id, t.format("%H:%M"));
@@ -275,13 +289,20 @@ impl AgendaState {
         egui::Frame::new()
             .fill(p.card)
             .stroke(Stroke::new(1.5, p.text))
-            .corner_radius(10)
+            .corner_radius(p.look.radius)
             .inner_margin(egui::Margin::symmetric(14, 8))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Lembrete: {msg}")).strong().color(p.text));
-                    if ui.button("Dispensar").clicked() {
+                    ui.label(RichText::new(trf!("Lembrete: {msg}", "Reminder: {msg}")).strong().color(p.text));
+                    let later = ui.button(tr!("Daqui a 10 min", "In 10 min")).clicked();
+                    if later {
+                        let at = Local::now().naive_local() + Duration::minutes(SNOOZE_MIN);
+                        self.data.snoozed.extend(self.alert_titles.drain(..).map(|t| (at, t)));
+                        self.dirty_since.get_or_insert_with(Instant::now);
+                    }
+                    if ui.button(tr!("Dispensar", "Dismiss")).clicked() || later {
                         self.alert = None;
+                        self.alert_titles.clear();
                     }
                 });
             });
@@ -314,11 +335,13 @@ impl AgendaState {
                 if ui.small_button("<").clicked() {
                     self.ym = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
                 }
-                ui.label(RichText::new(format!("{} {}", MONTHS[(m as usize - 1).min(11)], y)).strong());
+                ui.label(
+                    RichText::new(format!("{} {}", crate::lang::named(MONTHS[(m as usize - 1).min(11)]), y)).strong(),
+                );
                 if ui.small_button(">").clicked() {
                     self.ym = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
                 }
-                if ui.small_button("Hoje").clicked() {
+                if ui.small_button(tr!("Hoje", "Today")).clicked() {
                     self.ym = (today.year(), today.month());
                     self.sel = today;
                 }
@@ -329,7 +352,7 @@ impl AgendaState {
             let w = ui.available_width() / 7.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for n in WD_SHORT {
+                for n in WD_SHORT.map(crate::lang::named) {
                     ui.add_sized([w, 18.0], egui::Label::new(RichText::new(n).small().color(p.muted)));
                 }
             });
@@ -383,21 +406,32 @@ impl AgendaState {
     }
 
     fn day_card(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
-        let title =
-            format!("{} {}", WD_SHORT[self.sel.weekday().num_days_from_monday() as usize], self.sel.format("%d/%m/%Y"));
+        let title = format!(
+            "{} {}",
+            crate::lang::named(WD_SHORT[self.sel.weekday().num_days_from_monday() as usize]),
+            self.sel.format(tr!("%d/%m/%Y", "%b %-d, %Y"))
+        );
         theme::titled_card(ui, p, &title, |ui| {
             let items = self.range(self.sel, self.sel);
             let (mut edit, mut del) = (None, None);
             if items.is_empty() {
-                theme::caption(ui, p, if self.sel == today { "Nada para hoje." } else { "Sem eventos neste dia." });
+                theme::caption(
+                    ui,
+                    p,
+                    if self.sel == today {
+                        tr!("Nada para hoje.", "Nothing for today.")
+                    } else {
+                        tr!("Sem eventos neste dia.", "No events on this day.")
+                    },
+                );
             }
             for o in &items {
                 ui.horizontal(|ui| {
-                    let t = o.time.map_or("dia todo".to_string(), |t| format!("{}", t.format("%H:%M")));
+                    let t = o.time.map_or(tr!("dia todo", "all day").to_string(), |t| format!("{}", t.format("%H:%M")));
                     ui.add_sized([62.0, 20.0], egui::Label::new(RichText::new(t).monospace().color(p.muted)));
                     ui.label(&o.title);
                     if o.recurring {
-                        theme::caption(ui, p, "repete");
+                        theme::caption(ui, p, tr!("repete", "repeats"));
                     }
                     if o.feed {
                         theme::caption(ui, p, "ics");
@@ -406,7 +440,7 @@ impl AgendaState {
                             if theme::icon_button(ui, p, theme::Icon::Trash, true).clicked() {
                                 del = Some(o.idx);
                             }
-                            if ui.small_button("Editar").clicked() {
+                            if ui.small_button(tr!("Editar", "Edit")).clicked() {
                                 edit = Some(o.idx);
                             }
                         });
@@ -434,7 +468,7 @@ impl AgendaState {
             }
             ui.add_space(6.0);
             if self.form.is_none() {
-                if ui.button("Novo evento").clicked() {
+                if ui.button(tr!("Novo evento", "New event")).clicked() {
                     self.form = Some(Form {
                         idx: None,
                         title: String::new(),
@@ -458,28 +492,40 @@ impl AgendaState {
         let Some(f) = self.form.as_mut() else { return };
         let (mut save, mut cancel) = (false, false);
         ui.separator();
-        ui.add(egui::TextEdit::singleline(&mut f.title).hint_text("Título").desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(&mut f.title).hint_text(tr!("Título", "Title")).desired_width(f32::INFINITY));
         egui::Grid::new("ev_form").num_columns(2).show(ui, |ui| {
-            ui.label("Data");
-            ui.add(egui::TextEdit::singleline(&mut f.date).hint_text("AAAA-MM-DD").desired_width(110.0));
+            ui.label(tr!("Data", "Date"));
+            ui.add(
+                egui::TextEdit::singleline(&mut f.date).hint_text(tr!("AAAA-MM-DD", "YYYY-MM-DD")).desired_width(110.0),
+            );
             ui.end_row();
-            ui.label("Hora");
-            ui.add(egui::TextEdit::singleline(&mut f.time).hint_text("HH:MM (vazio = dia todo)").desired_width(170.0));
+            ui.label(tr!("Hora", "Time"));
+            ui.add(
+                egui::TextEdit::singleline(&mut f.time)
+                    .hint_text(tr!("HH:MM (vazio = dia todo)", "HH:MM (empty = all day)"))
+                    .desired_width(170.0),
+            );
             ui.end_row();
-            ui.label("Duração");
+            ui.label(tr!("Duração", "Duration"));
             ui.add(egui::DragValue::new(&mut f.dur).range(0..=1440).suffix(" min"));
             ui.end_row();
-            ui.label("Repetição");
-            egui::ComboBox::from_id_salt("ev_rep").selected_text(REPEATS[f.repeat.min(4)]).show_ui(ui, |ui| {
-                for (i, n) in REPEATS.iter().enumerate() {
-                    ui.selectable_value(&mut f.repeat, i, *n);
-                }
-            });
+            ui.label(tr!("Repetição", "Repeat"));
+            egui::ComboBox::from_id_salt("ev_rep").selected_text(crate::lang::named(REPEATS[f.repeat.min(4)])).show_ui(
+                ui,
+                |ui| {
+                    for (i, n) in REPEATS.map(crate::lang::named).into_iter().enumerate() {
+                        ui.selectable_value(&mut f.repeat, i, n);
+                    }
+                },
+            );
             ui.end_row();
-            ui.label("Lembrete");
+            ui.label(tr!("Lembrete", "Reminder"));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut f.remind, "");
-                ui.add_enabled(f.remind, egui::DragValue::new(&mut f.remind_min).range(0..=10080).suffix(" min antes"));
+                ui.add_enabled(
+                    f.remind,
+                    egui::DragValue::new(&mut f.remind_min).range(0..=10080).suffix(tr!(" min antes", " min before")),
+                );
             });
             ui.end_row();
         });
@@ -487,8 +533,8 @@ impl AgendaState {
             ui.label(RichText::new(e).small().color(p.muted));
         }
         ui.horizontal(|ui| {
-            save = ui.button("Salvar").clicked();
-            cancel = ui.button("Cancelar").clicked();
+            save = ui.button(tr!("Salvar", "Save")).clicked();
+            cancel = ui.button(tr!("Cancelar", "Cancel")).clicked();
         });
         if cancel {
             self.form = None;
@@ -503,9 +549,11 @@ impl AgendaState {
             if time.is_empty() { Some(None) } else { NaiveTime::parse_from_str(time, "%H:%M").ok().map(Some) },
         );
         match parsed {
-            _ if f.title.trim().is_empty() => f.err = Some("Dê um título ao evento.".into()),
-            (None, _) => f.err = Some("Data inválida (use AAAA-MM-DD).".into()),
-            (_, None) => f.err = Some("Hora inválida (use HH:MM).".into()),
+            _ if f.title.trim().is_empty() => {
+                f.err = Some(tr!("Dê um título ao evento.", "Give the event a title.").into())
+            }
+            (None, _) => f.err = Some(tr!("Data inválida (use AAAA-MM-DD).", "Invalid date (use YYYY-MM-DD).").into()),
+            (_, None) => f.err = Some(tr!("Hora inválida (use HH:MM).", "Invalid time (use HH:MM).").into()),
             (Some(date), Some(t)) => {
                 let (title, dur, repeat, orig, idx) =
                     (f.title.trim().to_string(), f.dur, f.repeat, f.orig_repeat, f.idx);
@@ -544,14 +592,14 @@ impl AgendaState {
     }
 
     fn import_card(&mut self, ui: &mut Ui, p: &Palette) {
-        theme::titled_card(ui, p, "Importar calendário (.ics)", |ui| {
+        theme::titled_card(ui, p, tr!("Importar calendário (.ics)", "Import calendar (.ics)"), |ui| {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.import_path)
                         .hint_text(r"Caminho do arquivo, ex.: C:\Users\eu\agenda.ics")
                         .desired_width(380.0),
                 );
-                if ui.button("Importar arquivo").clicked() {
+                if ui.button(tr!("Importar arquivo", "Import file")).clicked() {
                     self.import_file();
                 }
             });
@@ -559,10 +607,10 @@ impl AgendaState {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.url_draft)
                         .password(true)
-                        .hint_text("URL privada .ics (somente leitura)")
+                        .hint_text(tr!("URL privada .ics (somente leitura)", "Private .ics URL (read only)"))
                         .desired_width(380.0),
                 );
-                if ui.button("Salvar e atualizar").clicked() {
+                if ui.button(tr!("Salvar e atualizar", "Save and refresh")).clicked() {
                     self.data.feed_url = self.url_draft.trim().to_string();
                     if self.data.feed_url.is_empty() {
                         self.data.feed.clear();
@@ -578,8 +626,9 @@ impl AgendaState {
                 theme::caption(
                     ui,
                     p,
-                    format!(
+                    trf!(
                         "feed: {} eventos · atualizado há {} min · renova a cada hora",
+                        "feed: {} events · updated {} min ago · refreshes every hour",
                         self.data.feed.len(),
                         (age / 60).max(0)
                     ),
@@ -591,7 +640,7 @@ impl AgendaState {
     fn import_file(&mut self) {
         let path = self.import_path.trim().trim_matches('"').to_string();
         self.msg = Some(match std::fs::read(&path) {
-            Err(e) => format!("Não consegui ler o arquivo: {e}"),
+            Err(e) => trf!("Não consegui ler o arquivo: {e}", "Could not read the file: {e}"),
             Ok(b) => {
                 let evs = agenda::parse_ics(&String::from_utf8_lossy(&b));
                 let mut added = 0;
@@ -604,20 +653,26 @@ impl AgendaState {
                     added += 1;
                 }
                 self.touch();
-                format!("{added} evento(s) importado(s).")
+                trf!("{added} evento(s) importado(s).", "{added} event(s) imported.")
             }
         });
     }
 
     fn countdowns_full(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
-        theme::titled_card(ui, p, "Contagem regressiva", |ui| {
+        theme::titled_card(ui, p, tr!("Contagem regressiva", "Countdown"), |ui| {
             ui.horizontal(|ui| {
                 let (name, date) = &mut self.new_count;
-                ui.add(egui::TextEdit::singleline(name).hint_text("Viagem, prova, aniversário…").desired_width(260.0));
-                let r = ui.add(egui::TextEdit::singleline(date).hint_text("dd/mm/aaaa").desired_width(120.0));
+                ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text(tr!("Viagem, prova, aniversário…", "Trip, exam, birthday…"))
+                        .desired_width(260.0),
+                );
+                let r = ui.add(
+                    egui::TextEdit::singleline(date).hint_text(tr!("dd/mm/aaaa", "dd/mm/yyyy")).desired_width(120.0),
+                );
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let ok = !name.trim().is_empty() && !date.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new("Adicionar")).clicked() || (enter && ok) {
+                if ui.add_enabled(ok, egui::Button::new(tr!("Adicionar", "Add"))).clicked() || (enter && ok) {
                     let parsed = agenda::parse_user_date(date, today);
                     self.count_err = parsed.is_none();
                     if let Some(date) = parsed {
@@ -628,17 +683,32 @@ impl AgendaState {
                     }
                 }
                 if self.count_err {
-                    ui.label(RichText::new("Data inválida (use dd/mm/aaaa).").small().color(p.danger));
+                    ui.label(
+                        RichText::new(tr!("Data inválida (use dd/mm/aaaa).", "Invalid date (use dd/mm/yyyy)."))
+                            .small()
+                            .color(p.danger),
+                    );
                 }
             });
             if self.data.countdowns.is_empty() {
-                theme::caption(ui, p, "Nenhuma data ainda. As próximas aparecem na Home.");
+                theme::caption(
+                    ui,
+                    p,
+                    tr!(
+                        "Nenhuma data ainda. As próximas aparecem na Home.",
+                        "No dates yet. The next ones appear on Home."
+                    ),
+                );
             }
             let mut del = None;
             for (i, c) in self.data.countdowns.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&c.name).strong());
-                    theme::caption(ui, p, format!("{} · {}", c.date.format("%d/%m/%Y"), c.label(today)));
+                    theme::caption(
+                        ui,
+                        p,
+                        format!("{} · {}", c.date.format(tr!("%d/%m/%Y", "%b %-d, %Y")), c.label(today)),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::icon_button(ui, p, theme::Icon::Trash, true).clicked() {
                             del = Some(i);
@@ -654,14 +724,14 @@ impl AgendaState {
     }
 
     pub fn countdown_card(&self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
-        theme::titled_card(ui, p, "Contagem regressiva", |ui| {
+        theme::titled_card(ui, p, tr!("Contagem regressiva", "Countdown"), |ui| {
             let mut next = self.data.countdowns.iter().filter(|c| c.date >= today);
             match next.next() {
                 Some(c) => {
                     ui.label(theme::big(c.label(today), 30.0, p.text));
                     ui.add(egui::Label::new(RichText::new(&c.name).color(p.muted)).truncate());
                 }
-                None => theme::caption(ui, p, "adicione uma data na aba Agenda"),
+                None => theme::caption(ui, p, tr!("adicione uma data na aba Agenda", "add a date in the Calendar tab")),
             }
             for c in next.take(3) {
                 theme::caption(ui, p, format!("{}: {}", c.name, c.label(today)));
@@ -670,13 +740,15 @@ impl AgendaState {
     }
 
     fn habits_card_full(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
-        theme::titled_card(ui, p, "Hábitos", |ui| {
+        theme::titled_card(ui, p, tr!("Hábitos", "Habits"), |ui| {
             ui.horizontal(|ui| {
                 let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.new_habit).hint_text("Novo hábito…").desired_width(260.0),
+                    egui::TextEdit::singleline(&mut self.new_habit)
+                        .hint_text(tr!("Novo hábito…", "New habit…"))
+                        .desired_width(260.0),
                 );
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.button("Adicionar").clicked() || enter) && !self.new_habit.trim().is_empty() {
+                if (ui.button(tr!("Adicionar", "Add")).clicked() || enter) && !self.new_habit.trim().is_empty() {
                     let id = self.next_id();
                     self.data.habits.push(Habit { id, name: self.new_habit.trim().to_string(), ..Habit::default() });
                     self.new_habit.clear();
@@ -684,7 +756,7 @@ impl AgendaState {
                 }
             });
             if self.data.habits.is_empty() {
-                theme::caption(ui, p, "Nenhum hábito ainda.");
+                theme::caption(ui, p, tr!("Nenhum hábito ainda.", "No habits yet."));
             }
             let (mut toggle, mut del) = (None, None);
             for (i, h) in self.data.habits.iter().enumerate() {
@@ -692,11 +764,14 @@ impl AgendaState {
                 let (cur, best) = agenda::streaks(&h.done, today);
                 ui.horizontal(|ui| {
                     let done = h.done.contains(&today);
-                    if ui.button(if done { "Feito hoje" } else { "Marcar hoje" }).clicked() {
+                    if ui
+                        .button(if done { tr!("Feito hoje", "Done today") } else { tr!("Marcar hoje", "Mark today") })
+                        .clicked()
+                    {
                         toggle = Some(i);
                     }
                     ui.label(RichText::new(&h.name).strong());
-                    theme::caption(ui, p, format!("sequência {cur} · melhor {best}"));
+                    theme::caption(ui, p, trf!("sequência {cur} · melhor {best}", "streak {cur} · best {best}"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::icon_button(ui, p, theme::Icon::Trash, true).clicked() {
                             del = Some(i);
@@ -720,7 +795,7 @@ impl AgendaState {
 
     #[allow(dead_code)] // wired into Home by the integrator
     pub fn next_events_card(&self, ui: &mut Ui, p: &Palette, now: DateTime<Local>) {
-        theme::titled_card(ui, p, "Próximos eventos", |ui| {
+        theme::titled_card(ui, p, tr!("Próximos eventos", "Next events"), |ui| {
             let (today, t) = (now.date_naive(), now.time());
             let next: Vec<Occ> = self
                 .range(today, today + Duration::days(14))
@@ -729,10 +804,14 @@ impl AgendaState {
                 .take(4)
                 .collect();
             if next.is_empty() {
-                theme::caption(ui, p, "nada nos próximos 14 dias");
+                theme::caption(ui, p, tr!("nada nos próximos 14 dias", "nothing in the next 14 days"));
             }
             for o in next {
-                let when = if o.date == today { "hoje".to_string() } else { o.date.format("%d/%m").to_string() };
+                let when = if o.date == today {
+                    tr!("hoje", "today").to_string()
+                } else {
+                    o.date.format(tr!("%d/%m", "%b %-d")).to_string()
+                };
                 let at = o.time.map_or(String::new(), |t| format!(" {}", t.format("%H:%M")));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{when}{at}")).monospace().small().color(p.muted));
@@ -745,9 +824,9 @@ impl AgendaState {
     #[allow(dead_code)] // wired into Home by the integrator
     pub fn habits_card(&mut self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
         let mut toggle = None;
-        theme::titled_card(ui, p, "Hábitos", |ui| {
+        theme::titled_card(ui, p, tr!("Hábitos", "Habits"), |ui| {
             if self.data.habits.is_empty() {
-                theme::caption(ui, p, "crie hábitos na aba Agenda");
+                theme::caption(ui, p, tr!("crie hábitos na aba Agenda", "create habits in the Calendar tab"));
             }
             for (i, h) in self.data.habits.iter().take(4).enumerate() {
                 ui.horizontal(|ui| {
@@ -827,5 +906,19 @@ mod tests {
         assert!(s.alert.is_none());
         s.tick(now + Duration::minutes(5), false);
         assert!(s.alert.as_ref().is_some_and(|a| a.contains("depois")));
+
+        // put off with the button: comes back once, ten minutes later
+        let (cx, mut scr) = (crate::uitest::cx(), crate::uitest::Screen::new());
+        for _ in 0..2 {
+            scr.frame(vec![], |ui| s.banner(ui, &cx.pal));
+        }
+        scr.click("Daqui a 10 min", |ui| s.banner(ui, &cx.pal));
+        assert!(s.alert.is_none() && s.is_dirty() && s.next_deadline(now) <= StdDuration::from_secs(620));
+        s.tick(now + Duration::minutes(9), false);
+        assert!(s.alert.is_none());
+        s.tick(now + Duration::minutes(11), false);
+        assert_eq!(s.alert.take().as_deref(), Some("depois · adiado"));
+        s.tick(now + Duration::minutes(12), false);
+        assert!(s.alert.is_none() && s.data.snoozed.is_empty());
     }
 }

@@ -83,7 +83,8 @@ fn is_hex64(h: &str) -> bool {
 
 /// None = draft/prerelease/no matching asset/bad tag (stable channel only).
 pub fn parse_release(json: &str) -> Result<Option<Release>, String> {
-    let r: RawRelease = serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
+    let r: RawRelease =
+        serde_json::from_str(json).map_err(|e| trf!("resposta inválida: {e}", "invalid response: {e}"))?;
     if r.draft || r.prerelease {
         return Ok(None);
     }
@@ -108,14 +109,18 @@ pub fn parse_release(json: &str) -> Result<Option<Release>, String> {
 /// API-free fallback: `github.com/<repo>/releases/latest` redirects to `.../releases/tag/<tag>`.
 /// Asset URLs follow the fixed naming scheme; size is learned from Content-Length at download time.
 pub fn release_from_location(loc: &str) -> Result<Release, String> {
-    let (_, tag) = loc.rsplit_once("/releases/tag/").ok_or("nenhuma versão publicada ainda")?;
+    let (_, tag) =
+        loc.rsplit_once("/releases/tag/").ok_or(tr!("nenhuma versão publicada ainda", "no version published yet"))?;
     let tag = tag.split(['?', '#', '/']).next().unwrap_or("");
-    let version = parse_version(tag).ok_or("tag de versão inválida")?;
+    let version = parse_version(tag).ok_or(tr!("tag de versão inválida", "invalid version tag"))?;
     let base = format!("https://github.com/{REPO}/releases/download/{tag}");
     Ok(Release {
         tag: tag.to_string(),
         version,
-        notes: format!("Notas da versão: https://github.com/{REPO}/releases/tag/{tag}"),
+        notes: trf!(
+            "Notas da versão: https://github.com/{REPO}/releases/tag/{tag}",
+            "Release notes: https://github.com/{REPO}/releases/tag/{tag}"
+        ),
         url: format!("{base}/{ASSET}"),
         size: 0,
         digest: None,
@@ -219,25 +224,25 @@ impl Net {
         let mut url = url.to_string();
         for _ in 0..5 {
             if !host_ok(&url, self.dev) {
-                return Err(format!("endereço não permitido: {url}"));
+                return Err(trf!("endereço não permitido: {url}", "address not allowed: {url}"));
             }
             let mut req = self.agent.get(&url).header("Accept", "application/vnd.github+json");
             if let Some(e) = etag {
                 req = req.header("If-None-Match", e);
             }
-            let resp = req.call().map_err(|e| format!("rede: {e}"))?;
+            let resp = req.call().map_err(|e| trf!("rede: {e}", "network: {e}"))?;
             if resp.status().is_redirection() && resp.status() != 304 {
                 let loc = resp
                     .headers()
                     .get("location")
                     .and_then(|v| v.to_str().ok())
-                    .ok_or("redirecionamento sem destino")?;
+                    .ok_or(tr!("redirecionamento sem destino", "redirect without a destination"))?;
                 url = loc.to_string();
                 continue;
             }
             return Ok(resp);
         }
-        Err("redirecionamentos demais".into())
+        Err(tr!("redirecionamentos demais", "too many redirects").into())
     }
 
     /// Ok(None) = 304 or nothing applicable.
@@ -246,22 +251,32 @@ impl Net {
         match resp.status().as_u16() {
             304 => return Ok(None),
             200 => {}
-            403 | 429 => return Err("limite de requisições do GitHub; tente mais tarde".into()),
-            404 => return Err("nenhuma versão publicada ainda".into()),
-            c => return Err(format!("GitHub respondeu {c}")),
+            403 | 429 => {
+                return Err(tr!(
+                    "limite de requisições do GitHub; tente mais tarde",
+                    "GitHub request limit; try again later"
+                )
+                .into());
+            }
+            404 => return Err(tr!("nenhuma versão publicada ainda", "no version published yet").into()),
+            c => return Err(trf!("GitHub respondeu {c}", "GitHub answered {c}")),
         }
         *etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(String::from);
-        let body = resp.body_mut().read_to_string().map_err(|e| format!("leitura: {e}"))?;
+        let body = resp.body_mut().read_to_string().map_err(|e| trf!("leitura: {e}", "read: {e}"))?;
         parse_release(&body)
     }
 
     /// Same answer as the API without its 60/h limit: read the redirect of `releases/latest`.
     fn latest_web(&self) -> Result<Release, String> {
         let url = format!("https://github.com/{REPO}/releases/latest");
-        let resp = self.agent.get(&url).call().map_err(|e| format!("rede: {e}"))?;
-        let loc = resp.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("GitHub não informou a versão")?;
+        let resp = self.agent.get(&url).call().map_err(|e| trf!("rede: {e}", "network: {e}"))?;
+        let loc = resp
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .ok_or(tr!("GitHub não informou a versão", "GitHub did not report the version"))?;
         if !host_ok(loc, false) {
-            return Err(format!("endereço não permitido: {loc}"));
+            return Err(trf!("endereço não permitido: {loc}", "address not allowed: {loc}"));
         }
         release_from_location(loc)
     }
@@ -269,7 +284,7 @@ impl Net {
     fn text(&self, url: &str) -> Result<String, String> {
         let mut r = self.get(url, None)?;
         if r.status() != 200 {
-            return Err(format!("HTTP {} em {url}", r.status().as_u16()));
+            return Err(trf!("HTTP {} em {url}", "HTTP {} at {url}", r.status().as_u16()));
         }
         r.body_mut().read_to_string().map_err(|e| e.to_string())
     }
@@ -278,13 +293,14 @@ impl Net {
     fn download(&self, rel: &Release, dest: &Path, progress: impl Fn(u64, u64)) -> Result<(), String> {
         let mut expected: Vec<String> = rel.digest.iter().cloned().collect();
         if let Some(u) = &rel.sha_url {
-            expected.push(parse_sha_file(&self.text(u)?).ok_or("arquivo .sha256 inválido")?);
+            expected
+                .push(parse_sha_file(&self.text(u)?).ok_or(tr!("arquivo .sha256 inválido", "invalid .sha256 file"))?);
         }
         if expected.is_empty() {
-            return Err("versão sem hash publicado: recusada".into());
+            return Err(tr!("versão sem hash publicado: recusada", "version without a published hash: refused").into());
         }
         if rel.size != 0 && !(MIN_SIZE..=MAX_SIZE).contains(&rel.size) {
-            return Err(format!("tamanho suspeito: {} bytes", rel.size));
+            return Err(trf!("tamanho suspeito: {} bytes", "suspicious size: {} bytes", rel.size));
         }
         let res = self.fetch_file(rel, dest, &expected, &progress);
         if res.is_err() {
@@ -309,10 +325,12 @@ impl Net {
         } else {
             let len =
                 resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok());
-            len.filter(|n| (MIN_SIZE..=MAX_SIZE).contains(n)).ok_or("tamanho desconhecido ou suspeito")?
+            len.filter(|n| (MIN_SIZE..=MAX_SIZE).contains(n))
+                .ok_or(tr!("tamanho desconhecido ou suspeito", "unknown or suspicious size"))?
         };
         let mut rd = resp.body_mut().as_reader();
-        let mut f = std::fs::File::create(dest).map_err(|e| format!("não consegui criar {}: {e}", dest.display()))?;
+        let mut f = std::fs::File::create(dest)
+            .map_err(|e| trf!("não consegui criar {}: {e}", "could not create {}: {e}", dest.display()))?;
         let (mut h, mut buf, mut done) = (Sha256::new(), vec![0u8; 64 * 1024], 0u64);
         let mut mz = false;
         loop {
@@ -325,7 +343,7 @@ impl Net {
             }
             done += n as u64;
             if done > total {
-                return Err("arquivo maior que o declarado".into());
+                return Err(tr!("arquivo maior que o declarado", "file larger than declared").into());
             }
             f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
             h.update(&buf[..n]);
@@ -333,10 +351,14 @@ impl Net {
         }
         f.sync_all().map_err(|e| e.to_string())?;
         if done != total || !mz {
-            return Err("arquivo incompleto ou não é um executável".into());
+            return Err(tr!("arquivo incompleto ou não é um executável", "incomplete file or not an executable").into());
         }
         let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if hashes_ok(&got, expected) { Ok(()) } else { Err("SHA-256 não confere: download descartado".into()) }
+        if hashes_ok(&got, expected) {
+            Ok(())
+        } else {
+            Err(tr!("SHA-256 não confere: download descartado", "SHA-256 does not match: download discarded").into())
+        }
     }
 }
 
@@ -411,7 +433,10 @@ impl Updater {
             let net = Net::new(dev);
             let r = match net.latest(&url, &mut etag) {
                 // API refused (rate limit, outage): the web redirect has no such limit
-                Err(api) if !dev => net.latest_web().map(Some).map_err(|web| format!("{api}; alternativa: {web}")),
+                Err(api) if !dev => net
+                    .latest_web()
+                    .map(Some)
+                    .map_err(|web| trf!("{api}; alternativa: {web}", "{api}; fallback: {web}")),
                 other => other,
             };
             let mut s = lock(&sh);
@@ -449,8 +474,12 @@ impl Updater {
                     ctx2.request_repaint();
                 })?;
                 let relaunch = |e: &Path| std::process::Command::new(e).arg("--post-update").spawn().map(drop);
-                replace(&exe, &new, &old, relaunch)
-                    .map_err(|e| format!("não consegui trocar o executável (pasta sem permissão?): {e}"))
+                replace(&exe, &new, &old, relaunch).map_err(|e| {
+                    trf!(
+                        "não consegui trocar o executável (pasta sem permissão?): {e}",
+                        "could not replace the executable (no permission on the folder?): {e}"
+                    )
+                })
             })();
             let mut s = lock(&sh);
             match r {
@@ -481,10 +510,14 @@ fn busy_bar(ui: &mut Ui, p: &Palette, phase: &Phase) {
     match phase {
         Phase::Downloading(d, t) => {
             theme::hbar(ui, p, *d as f32 / (*t).max(1) as f32, p.text, 6.0);
-            theme::caption(ui, p, format!("Baixando {} / {}", theme::fmt_bytes(*d), theme::fmt_bytes(*t)));
+            theme::caption(
+                ui,
+                p,
+                trf!("Baixando {} / {}", "Downloading {} / {}", theme::fmt_bytes(*d), theme::fmt_bytes(*t)),
+            );
         }
-        Phase::Checking => theme::caption(ui, p, "Verificando..."),
-        Phase::Restarting => theme::caption(ui, p, "Reiniciando..."),
+        Phase::Checking => theme::caption(ui, p, tr!("Verificando...", "Verifying...")),
+        Phase::Restarting => theme::caption(ui, p, tr!("Reiniciando...", "Restarting...")),
         Phase::Idle => {}
     }
 }
@@ -502,22 +535,26 @@ pub fn banner(ui: &mut Ui, p: &Palette, u: &mut Updater, s: &mut Settings) -> bo
     Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.text))
-        .corner_radius(10)
+        .corner_radius(p.look.radius)
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!("Nova versão {} disponível", rel.tag.trim_start_matches(['v', 'V'])))
-                        .strong(),
+                    RichText::new(trf!(
+                        "Nova versão {} disponível",
+                        "New version {} available",
+                        rel.tag.trim_start_matches(['v', 'V'])
+                    ))
+                    .strong(),
                 );
                 if phase == Phase::Idle {
-                    if ui.button("Atualizar agora").clicked() {
+                    if ui.button(tr!("Atualizar agora", "Update now")).clicked() {
                         u.install();
                     }
-                    if ui.button("Depois").clicked() {
+                    if ui.button(tr!("Depois", "Later")).clicked() {
                         u.snoozed = true;
                     }
-                    if ui.button("Ignorar esta versão").clicked() {
+                    if ui.button(tr!("Ignorar esta versão", "Skip this version")).clicked() {
                         s.ignored_version = rel.tag.clone();
                         changed = true;
                     }
@@ -540,32 +577,38 @@ pub fn card(ui: &mut Ui, p: &Palette, u: &mut Updater, s: &mut Settings) -> bool
         (g.phase.clone(), g.release.clone(), g.last_check, g.error.clone())
     };
     let mut changed = false;
-    theme::titled_card(ui, p, "Atualizações", |ui| {
-        ui.label(format!("Versão atual: v{VERSION} (canal estável)"));
+    theme::titled_card(ui, p, tr!("Atualizações", "Updates"), |ui| {
+        ui.label(trf!("Versão atual: v{VERSION} (canal estável)", "Current version: v{VERSION} (stable channel)"));
         theme::caption(
             ui,
             p,
             match last {
-                Some(t) => format!("Última verificação: {}", t.format("%d/%m/%Y %H:%M")),
-                None => "Ainda não verificado".into(),
+                Some(t) => trf!(
+                    "Última verificação: {}",
+                    "Last check: {}",
+                    t.format(tr!("%d/%m/%Y %H:%M", "%b %-d, %Y %H:%M"))
+                ),
+                None => tr!("Ainda não verificado", "Not checked yet").into(),
             },
         );
-        changed |= ui.checkbox(&mut s.auto_update, "Verificar automaticamente").changed();
+        changed |= ui.checkbox(&mut s.auto_update, tr!("Verificar automaticamente", "Check automatically")).changed();
         ui.horizontal(|ui| {
-            if ui.add_enabled(phase == Phase::Idle, egui::Button::new("Verificar agora")).clicked() {
+            if ui.add_enabled(phase == Phase::Idle, egui::Button::new(tr!("Verificar agora", "Check now"))).clicked() {
                 u.check();
             }
-            if rel.is_some() && phase == Phase::Idle && ui.button("Atualizar agora").clicked() {
+            if rel.is_some() && phase == Phase::Idle && ui.button(tr!("Atualizar agora", "Update now")).clicked() {
                 u.install();
             }
         });
         busy_bar(ui, p, &phase);
         match &rel {
             Some(r) => {
-                ui.label(RichText::new(format!("Disponível: {}", r.tag)).strong());
+                ui.label(RichText::new(trf!("Disponível: {}", "Available: {}", r.tag)).strong());
                 theme::caption(ui, p, excerpt(&r.notes));
             }
-            None if last.is_some() && err.is_none() => theme::caption(ui, p, "Você está na versão mais recente."),
+            None if last.is_some() && err.is_none() => {
+                theme::caption(ui, p, tr!("Você está na versão mais recente.", "You have the latest version."))
+            }
             None => {}
         }
         if let Some(e) = err {

@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod lang;
 mod agenda;
 mod app;
 mod backup;
@@ -7,9 +9,12 @@ mod command;
 mod convert;
 mod disk;
 mod hw;
+mod look;
 mod media;
+mod net;
 mod nn;
 mod periph;
+mod scene;
 mod store;
 mod sysmon;
 mod tabs;
@@ -52,9 +57,16 @@ fn main() -> eframe::Result {
     }
     let dir = store::data_dir();
     let restored = backup::apply_pending(&dir, &backup::folder());
-    let loaded = store::load_or_default::<store::Settings>(&dir.join("settings.json"));
+    let file = dir.join("settings.json");
+    let first_time = !file.exists();
+    let loaded = store::load_or_default::<store::Settings>(&file);
     let mut settings = loaded.value;
+    if first_time {
+        settings.setup_done = false;
+        settings.english = !win::portuguese();
+    }
     settings.sanitize();
+    lang::set(settings.english);
     let restored = restored.map(|r| r.map_or_else(|e| e, |()| backup::RESTORED.into()));
     let warnings: Vec<String> = restored.into_iter().chain(loaded.warning).collect();
 

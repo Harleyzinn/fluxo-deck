@@ -66,7 +66,10 @@ pub fn load_or_default<T: DeserializeOwned + Default>(path: &Path) -> Loaded<T> 
             return Loaded { value: T::default(), warning: None };
         }
         Err(e) => {
-            return Loaded { value: T::default(), warning: Some(format!("Não consegui ler {}: {e}", path.display())) };
+            return Loaded {
+                value: T::default(),
+                warning: Some(trf!("Não consegui ler {}: {e}", "Could not read {}: {e}", path.display())),
+            };
         }
     };
     match serde_json::from_slice::<T>(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)) {
@@ -77,9 +80,13 @@ pub fn load_or_default<T: DeserializeOwned + Default>(path: &Path) -> Loaded<T> 
             let _ = fs::remove_file(&bak);
             let moved = fs::rename(path, &bak).is_ok();
             let msg = if moved {
-                format!("Arquivo corrompido ({e}); salvei cópia em {} e comecei vazio.", bak.display())
+                trf!(
+                    "Arquivo corrompido ({e}); salvei cópia em {} e comecei vazio.",
+                    "Corrupt file ({e}); I kept a copy in {} and started empty.",
+                    bak.display()
+                )
             } else {
-                format!("Arquivo corrompido ({e}); comecei vazio.")
+                trf!("Arquivo corrompido ({e}); comecei vazio.", "Corrupt file ({e}); I started empty.")
             };
             Loaded { value: T::default(), warning: Some(msg) }
         }
@@ -141,6 +148,39 @@ pub struct Settings {
     pub break_every_min: u32,
     /// warn when a disk or the memory is almost full
     pub notify_low: bool,
+    /// quiet, light screen while another program fills a whole monitor
+    pub game_mode: bool,
+    pub english: bool,
+    /// the first-opening questions were answered (files from before them count as answered)
+    pub setup_done: bool,
+    /// id in theme::catalog or in my_themes; empty in older files, where the theme number is the choice
+    pub look: String,
+    pub my_themes: Vec<crate::theme::MyTheme>,
+    pub fav_themes: Vec<String>,
+    /// None = where the theme puts it
+    pub nav: Option<crate::theme::Nav>,
+    pub auto_theme: AutoTheme,
+    pub day_theme: String,
+    pub night_theme: String,
+    /// hours when each one starts
+    pub day_from: u32,
+    pub night_from: u32,
+    pub cover_colors: bool,
+    /// moving background of the themes that have one
+    pub animated: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum AutoTheme {
+    #[default]
+    Off,
+    DayNight,
+    /// another theme on every song
+    Song,
+    Quarter,
+    Hour,
+    /// when the Deck opens
+    Start,
 }
 
 impl Default for Settings {
@@ -173,6 +213,21 @@ impl Default for Settings {
             clock_after_min: 0,
             break_every_min: 0,
             notify_low: true,
+            game_mode: true,
+            english: false,
+            setup_done: true,
+            look: String::new(),
+            my_themes: vec![],
+            fav_themes: vec![],
+            nav: None,
+            auto_theme: AutoTheme::Off,
+            day_theme: "deck7".into(),
+            night_theme: "deck0".into(),
+            day_from: 7,
+            night_from: 18,
+            cover_colors: false,
+            // whoever turned the Windows animations off does not want these either
+            animated: crate::win::animations(),
         }
     }
 }
@@ -183,7 +238,14 @@ pub fn arrange<T>(items: &mut [T], order: &[String], key: impl Fn(&T) -> String)
 }
 
 impl Settings {
+    pub fn theme_id(&self) -> String {
+        if self.look.is_empty() { format!("deck{}", self.theme) } else { self.look.clone() }
+    }
+
     pub fn sanitize(&mut self) {
+        self.day_from = self.day_from.min(23);
+        self.night_from = self.night_from.min(23);
+        self.my_themes.truncate(crate::tabs::themes::MAX_MINE);
         self.ui_scale = if self.ui_scale.is_finite() { self.ui_scale.clamp(0.6, 2.5) } else { 1.0 };
         self.refresh_ms = self.refresh_ms.clamp(500, 5000);
         self.pomo_work = self.pomo_work.clamp(1, 120);

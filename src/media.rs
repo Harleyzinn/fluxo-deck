@@ -202,7 +202,7 @@ pub fn program(pid: u32) -> Option<Program> {
 /// description is the useful one.
 fn pick_label(name: &str, product: &str, description: &str) -> String {
     if name.eq_ignore_ascii_case("explorer") {
-        return "Explorador de Arquivos".into();
+        return tr!("Explorador de Arquivos", "File Explorer").into();
     }
     let order = if product.contains("Microsoft") { [description, ""] } else { [product, description] };
     let good = order.into_iter().map(str::trim).find(|s| (2..=40).contains(&s.chars().count()));
@@ -259,7 +259,10 @@ fn sessions() -> windows::core::Result<Vec<(Program, ISimpleAudioVolume)>> {
                 continue;
             };
             let app = if info.IsSystemSoundsSession() == S_OK {
-                Some(Program { name: "Sons do sistema".into(), label: "Sons do sistema".into() })
+                Some(Program {
+                    name: tr!("Sons do sistema", "System sounds").into(),
+                    label: tr!("Sons do sistema", "System sounds").into(),
+                })
             } else {
                 info.GetProcessId().ok().and_then(program)
             };
@@ -398,7 +401,7 @@ fn run(ctx: &egui::Context, shared: &Mutex<Arc<MediaSnap>>, rx: &mpsc::Receiver<
             // a dragged slider queues many commands: run them all before the pause below
             for c in std::iter::once(cmd).chain(rx.try_iter()) {
                 if let Err(e) = exec(mgr.as_ref(), c) {
-                    error = Some(format!("comando: {e}"));
+                    error = Some(trf!("comando: {e}", "command: {e}"));
                 }
             }
             std::thread::sleep(Duration::from_millis(150)); // let the player publish the new state

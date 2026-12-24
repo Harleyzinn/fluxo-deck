@@ -137,9 +137,13 @@ impl Loop {
             if !self.t.step() {
                 self.playing = false;
                 self.error = Some(if self.t.diverged {
-                    "Treino divergiu (valores não finitos). Reduza o learning rate e dê Reset.".into()
+                    tr!(
+                        "Treino divergiu (valores não finitos). Reduza o learning rate e dê Reset.",
+                        "Training diverged (non-finite values). Lower the learning rate and Reset."
+                    )
+                    .into()
                 } else {
-                    "Sem dados de treino.".into()
+                    tr!("Sem dados de treino.", "No training data.").into()
                 });
                 return;
             }
@@ -250,7 +254,13 @@ impl Worker {
                     let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
                     let mut s = (**g).clone();
                     s.playing = false;
-                    s.error = Some("O treino falhou (erro interno, veja crash.log). Reinicie o app.".into());
+                    s.error = Some(
+                        tr!(
+                            "O treino falhou (erro interno, veja crash.log). Reinicie o app.",
+                            "Training failed (internal error, see crash.log). Restart the app."
+                        )
+                        .into(),
+                    );
                     *g = Arc::new(s);
                     drop(g);
                     ctx.request_repaint();

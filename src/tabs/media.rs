@@ -38,6 +38,12 @@ impl MediaState {
         self.worker.set_level(v);
     }
 
+    /// (title and artist, cover id, cover pixels) of what is playing.
+    pub fn playing(&self) -> (Option<String>, Option<std::sync::Arc<crate::media::Thumb>>) {
+        let snap = self.worker.latest();
+        (snap.track.as_ref().map(|t| format!("{}\n{}", t.title, t.artist)), snap.thumb.clone())
+    }
+
     fn texture(&mut self, ui: &Ui, snap: &MediaSnap, mono: bool) -> Option<egui::TextureId> {
         let t = snap.thumb.as_ref()?;
         if self.tex.as_ref().is_none_or(|(id, _)| *id != (t.id, mono)) {
@@ -57,18 +63,20 @@ impl MediaState {
         let p = cx.pal;
         let snap = self.worker.latest();
         if !snap.ready {
-            theme::card(ui, &p, |ui| ui.label(RichText::new("Carregando...").color(p.muted)));
+            theme::card(ui, &p, |ui| ui.label(RichText::new(tr!("Carregando...", "Loading...")).color(p.muted)));
             return;
         }
         let tex = self.texture(ui, &snap, p.mono);
-        theme::titled_card(ui, &p, "Tocando agora", |ui| {
+        theme::titled_card(ui, &p, tr!("Tocando agora", "Now playing"), |ui| {
             if let Some(e) = &snap.error {
-                theme::caption(ui, &p, format!("Indisponível: {e}"));
+                theme::caption(ui, &p, trf!("Indisponível: {e}", "Unavailable: {e}"));
             }
             match &snap.track {
                 None => {
                     ui.add_space(24.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new("Nada tocando").size(20.0).color(p.muted)));
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(tr!("Nada tocando", "Nothing playing")).size(20.0).color(p.muted))
+                    });
                     ui.add_space(24.0);
                 }
                 Some(t) => {
@@ -94,7 +102,7 @@ impl MediaState {
         });
         ui.add_space(6.0);
         theme::titled_card(ui, &p, "Volume", |ui| match snap.volume {
-            None => theme::caption(ui, &p, "Sem dispositivo de áudio."),
+            None => theme::caption(ui, &p, tr!("Sem dispositivo de áudio.", "No audio device.")),
             Some((v, muted)) => {
                 ui.set_min_width(ui.available_width());
                 let mut x = if self.vol_drag { self.vol } else { v * 100.0 };
@@ -106,7 +114,7 @@ impl MediaState {
                         self.worker.set_volume(x / 100.0);
                     }
                     ui.add_sized([46.0, 22.0], egui::Label::new(theme::big(format!("{x:.0}%"), 16.0, p.text)));
-                    if ui.selectable_label(muted, "Mudo").clicked() {
+                    if ui.selectable_label(muted, tr!("Mudo", "Mute")).clicked() {
                         self.worker.set_mute(!muted);
                     }
                 });
@@ -123,9 +131,9 @@ impl MediaState {
         if self.app_drag.as_ref().is_some_and(|d| d.2.elapsed() > Duration::from_millis(1200)) {
             self.app_drag = None;
         }
-        theme::titled_card(ui, p, "Volume por aplicativo", |ui| {
+        theme::titled_card(ui, p, tr!("Volume por aplicativo", "Volume by app"), |ui| {
             if snap.apps.is_empty() {
-                theme::caption(ui, p, "Nenhum aplicativo usando o som agora.");
+                theme::caption(ui, p, tr!("Nenhum aplicativo usando o som agora.", "No app is using sound now."));
                 return;
             }
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
@@ -151,7 +159,7 @@ impl MediaState {
                             self.app_drag = Some((a.name.clone(), x, Instant::now()));
                         }
                         ui.add_sized([46.0, 22.0], egui::Label::new(theme::big(format!("{x:.0}%"), 16.0, p.text)));
-                        if ui.selectable_label(a.muted, "Mudo").clicked() {
+                        if ui.selectable_label(a.muted, tr!("Mudo", "Mute")).clicked() {
                             self.worker.set_app_mute(&a.name, !a.muted);
                         }
                     });
@@ -204,9 +212,9 @@ impl MediaState {
     pub fn home_card(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
         let snap = self.worker.latest();
-        theme::titled_card(ui, &p, "Mídia", |ui| match &snap.track {
+        theme::titled_card(ui, &p, tr!("Mídia", "Media"), |ui| match &snap.track {
             None => {
-                ui.label(RichText::new("Nada tocando").color(p.muted));
+                ui.label(RichText::new(tr!("Nada tocando", "Nothing playing")).color(p.muted));
             }
             Some(t) => {
                 ui.label(RichText::new(&t.title).strong());

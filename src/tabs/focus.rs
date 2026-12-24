@@ -22,9 +22,9 @@ pub enum Phase {
 impl Phase {
     fn label(self) -> &'static str {
         match self {
-            Phase::Work => "Foco",
-            Phase::Short => "Pausa curta",
-            Phase::Long => "Pausa longa",
+            Phase::Work => tr!("Foco", "Focus"),
+            Phase::Short => tr!("Pausa curta", "Short break"),
+            Phase::Long => tr!("Pausa longa", "Long break"),
         }
     }
 }
@@ -187,7 +187,7 @@ impl FocusState {
         if let Clock::Running { end } = self.pomo
             && now >= end
         {
-            self.alert = Some(format!("{} terminou", self.phase.label()));
+            self.alert = Some(trf!("{} terminou", "{} finished", self.phase.label()));
             if self.phase == Phase::Work {
                 self.stats.add(chrono::Local::now().date_naive(), s.pomo_work);
                 if let Some(path) = &self.stats_path
@@ -202,7 +202,7 @@ impl FocusState {
         if let Clock::Running { end } = self.timer
             && now >= end
         {
-            self.alert = Some("Timer terminou".into());
+            self.alert = Some(tr!("Timer terminou", "Timer finished").into());
             self.timer = Clock::Idle;
             fired = true;
         }
@@ -224,7 +224,13 @@ impl FocusState {
             return false;
         }
         self.sitting_since = Some(now);
-        self.alert = Some("Hora de uma pausa: levante, alongue e beba água".into());
+        self.alert = Some(
+            tr!(
+                "Hora de uma pausa: levante, alongue e beba água",
+                "Time for a break: stand up, stretch and drink water"
+            )
+            .into(),
+        );
         true
     }
 
@@ -276,39 +282,39 @@ impl FocusState {
                 let left = self.pomo.left(full, now);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.phase.label()).strong().color(p.accent));
-                    theme::caption(ui, &p, format!("sessões: {}/{}", self.done, s.pomo_cycles));
+                    theme::caption(ui, &p, trf!("sessões: {}/{}", "sessions: {}/{}", self.done, s.pomo_cycles));
                 });
                 ui.label(theme::big(theme::fmt_clock(ceil_secs(left)), 56.0, p.text));
                 let frac = 1.0 - left.as_secs_f32() / full.as_secs_f32().max(1.0);
                 theme::hbar(ui, &p, frac, p.accent, 8.0);
                 ui.horizontal(|ui| {
-                    let label = if self.pomo.running() { "Pausar" } else { "Iniciar" };
+                    let label = if self.pomo.running() { tr!("Pausar", "Pause") } else { tr!("Iniciar", "Start") };
                     if ui.button(label).clicked() {
                         self.pomo.toggle(full, now);
                     }
-                    if ui.button("Pular").clicked() {
+                    if ui.button(tr!("Pular", "Skip")).clicked() {
                         self.advance_phase(s);
                     }
-                    if ui.button("Reiniciar").clicked() {
+                    if ui.button(tr!("Reiniciar", "Restart")).clicked() {
                         self.pomo = Clock::Idle;
                     }
                 });
             });
             ui.add_space(4.0);
-            theme::titled_card(ui, &p, "Cronômetro", |ui| {
+            theme::titled_card(ui, &p, tr!("Cronômetro", "Stopwatch"), |ui| {
                 let e = self.watch_elapsed(now);
                 let cs = e.subsec_millis() / 10;
                 ui.label(theme::big(format!("{}.{cs:02}", theme::fmt_clock(e.as_secs())), 48.0, p.text));
                 ui.horizontal(|ui| {
                     let running = self.watch_start.is_some();
-                    if ui.button(if running { "Parar" } else { "Iniciar" }).clicked() {
+                    if ui.button(if running { tr!("Parar", "Stop") } else { tr!("Iniciar", "Start") }).clicked() {
                         if let Some(t) = self.watch_start.take() {
                             self.watch_acc += now.saturating_duration_since(t);
                         } else {
                             self.watch_start = Some(now);
                         }
                     }
-                    if ui.button("Zerar").clicked() {
+                    if ui.button(tr!("Zerar", "Reset")).clicked() {
                         self.watch_start = None;
                         self.watch_acc = Duration::ZERO;
                     }
@@ -336,11 +342,11 @@ impl FocusState {
                     });
                 });
                 ui.horizontal(|ui| {
-                    let label = if self.timer.running() { "Pausar" } else { "Iniciar" };
+                    let label = if self.timer.running() { tr!("Pausar", "Pause") } else { tr!("Iniciar", "Start") };
                     if ui.add_enabled(full > Duration::ZERO, egui::Button::new(label)).clicked() {
                         self.timer.toggle(full, now);
                     }
-                    if ui.button("Zerar").clicked() {
+                    if ui.button(tr!("Zerar", "Reset")).clicked() {
                         self.timer = Clock::Idle;
                     }
                 });
@@ -352,7 +358,7 @@ impl FocusState {
 
     /// Bars for the last 14 days.
     fn stats_card(&self, ui: &mut Ui, p: &Palette, today: NaiveDate) {
-        theme::titled_card(ui, p, "Foco nos últimos 14 dias", |ui| {
+        theme::titled_card(ui, p, tr!("Foco nos últimos 14 dias", "Focus in the last 14 days"), |ui| {
             let days: Vec<(NaiveDate, u32)> = (0..14u64)
                 .rev()
                 .filter_map(|i| today.checked_sub_days(Days::new(i)))
@@ -360,11 +366,16 @@ impl FocusState {
                 .collect();
             let total: u32 = days.iter().map(|d| d.1).sum();
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("hoje {}", fmt_minutes(self.stats.minutes(today)))).strong());
+                ui.label(RichText::new(trf!("hoje {}", "today {}", fmt_minutes(self.stats.minutes(today)))).strong());
                 theme::caption(
                     ui,
                     p,
-                    format!("14 dias: {} · sequência: {} dia(s)", fmt_minutes(total), self.stats.streak(today)),
+                    trf!(
+                        "14 dias: {} · sequência: {} dia(s)",
+                        "14 days: {} · streak: {} day(s)",
+                        fmt_minutes(total),
+                        self.stats.streak(today)
+                    ),
                 );
             });
             let top = days.iter().map(|d| d.1).max().unwrap_or(0).max(1) as f32;
@@ -382,18 +393,22 @@ impl FocusState {
                 ui.painter().rect_filled(bar, 2, if *min == 0 { p.border } else { col });
                 ui.interact(slot, ui.scope_id().with(("focus_day", i)), egui::Sense::hover()).on_hover_text(format!(
                     "{}: {}",
-                    day.format("%d/%m"),
+                    day.format(tr!("%d/%m", "%b %-d")),
                     fmt_minutes(*min)
                 ));
             }
             if total == 0 {
-                theme::caption(ui, p, "Termine um pomodoro para começar o histórico.");
+                theme::caption(
+                    ui,
+                    p,
+                    tr!("Termine um pomodoro para começar o histórico.", "Finish a pomodoro to start the history."),
+                );
             }
         });
     }
 
     fn world_clocks(&mut self, ui: &mut Ui, p: &Palette, s: &mut Settings, dirty: &mut bool) {
-        theme::caption(ui, p, "FUSOS HORÁRIOS");
+        theme::caption(ui, p, tr!("FUSOS HORÁRIOS", "TIME ZONES"));
         let utc = Utc::now();
         let mut remove = None;
         for (i, name) in s.world_clocks.iter().enumerate() {
@@ -407,7 +422,7 @@ impl FocusState {
                         );
                     }
                     Err(_) => {
-                        ui.label(RichText::new(format!("{name} (inválido)")).color(p.danger));
+                        ui.label(RichText::new(trf!("{name} (inválido)", "{name} (invalid)")).color(p.danger));
                     }
                 }
                 if ui.small_button("x").clicked() {
@@ -421,7 +436,9 @@ impl FocusState {
         }
         ui.horizontal(|ui| {
             let r = ui.add(
-                egui::TextEdit::singleline(&mut self.tz_input).hint_text("Ex.: Europe/Paris").desired_width(150.0),
+                egui::TextEdit::singleline(&mut self.tz_input)
+                    .hint_text(tr!("Ex.: Europe/Paris", "E.g. Europe/Paris"))
+                    .desired_width(150.0),
             );
             let go = ui.button("+").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if go && !self.tz_input.trim().is_empty() {
@@ -432,7 +449,13 @@ impl FocusState {
                     self.tz_error = None;
                     *dirty = true;
                 } else {
-                    self.tz_error = Some("Fuso inválido (use Região/Cidade) ou limite de 8".into());
+                    self.tz_error = Some(
+                        tr!(
+                            "Fuso inválido (use Região/Cidade) ou limite de 8",
+                            "Invalid time zone (use Region/City) or limit of 8"
+                        )
+                        .into(),
+                    );
                 }
             }
         });

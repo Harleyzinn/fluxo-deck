@@ -12,13 +12,16 @@ pub mod home;
 pub mod market;
 pub mod media;
 pub mod money;
+pub mod network;
 pub mod neural;
 pub mod news;
 pub mod notes;
 pub mod peripherals;
 pub mod roblox;
 pub mod settings;
+pub mod setup;
 pub mod system;
+pub mod themes;
 pub mod tools;
 pub mod usage;
 pub mod weather;
@@ -43,11 +46,12 @@ pub enum Tab {
     Settings,
     Roblox,
     Money,
+    Network,
 }
 
 impl Tab {
     /// The settings file keeps positions in this list, so new tabs go at the end.
-    pub const ALL: [Tab; 18] = [
+    pub const ALL: [Tab; 19] = [
         Tab::Home,
         Tab::System,
         Tab::Hardware,
@@ -66,28 +70,30 @@ impl Tab {
         Tab::Settings,
         Tab::Roblox,
         Tab::Money,
+        Tab::Network,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Home => "Home",
-            Tab::System => "Sistema",
+            Tab::System => tr!("Sistema", "System"),
             Tab::Neural => "Neural",
-            Tab::Focus => "Foco",
-            Tab::Notes => "Notas",
-            Tab::Media => "Mídia",
+            Tab::Focus => tr!("Foco", "Focus"),
+            Tab::Notes => tr!("Notas", "Notes"),
+            Tab::Media => tr!("Mídia", "Media"),
             Tab::Hardware => "Hardware",
-            Tab::Peripherals => "Periféricos",
-            Tab::Weather => "Clima",
-            Tab::Agenda => "Agenda",
-            Tab::Disk => "Disco",
-            Tab::Tools => "Ferramentas",
-            Tab::Market => "Cotações",
-            Tab::News => "Notícias",
-            Tab::Usage => "Uso do PC",
-            Tab::Settings => "Config",
+            Tab::Peripherals => tr!("Periféricos", "Peripherals"),
+            Tab::Weather => tr!("Clima", "Weather"),
+            Tab::Agenda => tr!("Agenda", "Calendar"),
+            Tab::Disk => tr!("Disco", "Disk"),
+            Tab::Tools => tr!("Ferramentas", "Tools"),
+            Tab::Market => tr!("Cotações", "Rates"),
+            Tab::News => tr!("Notícias", "News"),
+            Tab::Usage => tr!("Uso do PC", "PC use"),
+            Tab::Settings => tr!("Config", "Settings"),
             Tab::Roblox => "Roblox",
-            Tab::Money => "Gastos",
+            Tab::Money => tr!("Gastos", "Expenses"),
+            Tab::Network => tr!("Rede", "Network"),
         }
     }
 
@@ -111,6 +117,7 @@ impl Tab {
             Tab::Settings => Icon::Gear,
             Tab::Roblox => Icon::Blocks,
             Tab::Money => Icon::Coin,
+            Tab::Network => Icon::Net,
         }
     }
 

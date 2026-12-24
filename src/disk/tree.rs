@@ -66,7 +66,7 @@ impl FileStats {
         self.files += 1;
         let ext = match name.rsplit_once('.') {
             Some((stem, e)) if !stem.is_empty() && !e.is_empty() && e.len() <= 12 => e.to_lowercase(),
-            _ => "(sem ext.)".to_string(),
+            _ => tr!("(sem ext.)", "(no ext.)").to_string(),
         };
         *self.ext.entry(ext).or_default() += size;
         if self.heap.len() < TOP_FILES {
@@ -130,7 +130,7 @@ impl Collector {
         Report {
             root,
             source: source.into(),
-            scanned_at: chrono::Local::now().format("%d/%m/%Y %H:%M").to_string(),
+            scanned_at: chrono::Local::now().format(tr!("%d/%m/%Y %H:%M", "%b %-d, %Y %H:%M")).to_string(),
             total,
             files: stats.files,
             folders,
@@ -217,7 +217,7 @@ impl Tree {
             .collect();
         let inner: u64 = node.children.iter().map(|&c| self.nodes[c].size).sum();
         if node.size > inner {
-            v.push(Item { label: "[arquivos]".into(), size: node.size - inner, child: None });
+            v.push(Item { label: tr!("[arquivos]", "[files]").into(), size: node.size - inner, child: None });
         }
         v.sort_by_key(|i| Reverse(i.size));
         v.truncate(MAX_ITEMS);

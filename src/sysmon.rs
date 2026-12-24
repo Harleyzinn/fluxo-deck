@@ -80,8 +80,9 @@ impl LowWatch {
             let told = self.disks.contains(&d.label);
             if d.avail < 5 * GB && !told {
                 self.disks.push(d.label.clone());
-                return Some(format!(
+                return Some(trf!(
                     "O disco {} está quase cheio: {} livres",
+                    "Drive {} is almost full: {} free",
                     d.label,
                     crate::theme::fmt_bytes(d.avail)
                 ));
@@ -102,7 +103,10 @@ impl LowWatch {
             return None;
         }
         self.mem_told = true;
-        Some(format!("A memória está quase cheia ({mem:.0}%). Feche algum programa para evitar travamentos"))
+        Some(trf!(
+            "A memória está quase cheia ({mem:.0}%). Feche algum programa para evitar travamentos",
+            "Memory is almost full ({mem:.0}%). Close a program to avoid freezes"
+        ))
     }
 }
 
@@ -193,7 +197,7 @@ fn run(
     let mut comps = Components::new_with_refreshed_list().ok();
 
     let mut snap = SysSnapshot {
-        os: [System::name().ok(), System::long_os_version().ok()].into_iter().flatten().collect::<Vec<_>>().join(" "),
+        os: System::long_os_version().or_else(|_| System::name()).unwrap_or_default(),
         cpu_brand: sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default(),
         core_hist: vec![VecDeque::new(); sys.cpus().len()],
         ..SysSnapshot::default()

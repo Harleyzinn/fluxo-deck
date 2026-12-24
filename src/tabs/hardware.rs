@@ -21,11 +21,14 @@ fn vram(g: &Gpu) -> String {
 pub fn battery_text(b: &Battery) -> (String, String) {
     let big = b.pct.map_or_else(|| "—".into(), |p| format!("{p}%"));
     let state = if b.charging {
-        "carregando".to_string()
+        tr!("carregando", "charging").to_string()
     } else if b.plugged {
-        "na tomada".to_string()
+        tr!("na tomada", "plugged in").to_string()
     } else {
-        b.secs_left.map_or_else(|| "na bateria".into(), |s| format!("{} restantes", theme::fmt_uptime(u64::from(s))))
+        b.secs_left.map_or_else(
+            || tr!("na bateria", "on battery").into(),
+            |s| trf!("{} restantes", "{} left", theme::fmt_uptime(u64::from(s))),
+        )
     };
     (big, state)
 }
@@ -41,8 +44,8 @@ pub fn gpu_card(ui: &mut Ui, cx: &Cx, snap: &HwSnap) {
             theme::caption(ui, &p, format!("VRAM {}", vram(g)));
             theme::sparkline(ui, &p, &g.hist, vec2(ui.available_width(), 28.0), p.gauge(u), Some(100.0));
         }
-        (None, true) => theme::caption(ui, &p, "GPU indisponível"),
-        (None, false) => theme::caption(ui, &p, "Coletando..."),
+        (None, true) => theme::caption(ui, &p, tr!("GPU indisponível", "GPU unavailable")),
+        (None, false) => theme::caption(ui, &p, tr!("Coletando...", "Collecting...")),
     });
 }
 
@@ -50,7 +53,7 @@ pub fn gpu_card(ui: &mut Ui, cx: &Cx, snap: &HwSnap) {
 #[allow(dead_code)] // wired into Home by the integrator
 pub fn battery_card(ui: &mut Ui, cx: &Cx, snap: &HwSnap) {
     let (p, Some(b)) = (cx.pal, snap.battery) else { return };
-    theme::titled_card(ui, &p, "Bateria", |ui| {
+    theme::titled_card(ui, &p, tr!("Bateria", "Battery"), |ui| {
         let (big, state) = battery_text(&b);
         ui.label(theme::big(big, 28.0, p.text));
         theme::caption(ui, &p, state);
@@ -61,12 +64,21 @@ pub fn battery_card(ui: &mut Ui, cx: &Cx, snap: &HwSnap) {
 pub fn show(ui: &mut Ui, cx: &Cx, snap: &HwSnap) {
     let p = cx.pal;
     if !snap.ready {
-        theme::card(ui, &p, |ui| ui.label(RichText::new("Coletando dados...").color(p.muted)));
+        theme::card(ui, &p, |ui| {
+            ui.label(RichText::new(tr!("Coletando dados...", "Collecting data...")).color(p.muted))
+        });
         return;
     }
     match &snap.gpu {
         None => theme::titled_card(ui, &p, "GPU", |ui| {
-            theme::caption(ui, &p, "Nenhum contador de GPU disponível (sem driver NVIDIA e sem PDH).");
+            theme::caption(
+                ui,
+                &p,
+                tr!(
+                    "Nenhum contador de GPU disponível (sem driver NVIDIA e sem PDH).",
+                    "No GPU counter available (no NVIDIA driver and no PDH)."
+                ),
+            );
         }),
         Some(g) => gpu_full(ui, &p, g),
     }
@@ -83,7 +95,7 @@ fn gpu_full(ui: &mut Ui, p: &Palette, g: &Gpu) {
             ui.label(theme::big(opt(g.util, "%"), 40.0, p.gauge(u)));
             ui.vertical(|ui| {
                 ui.label(RichText::new(&g.name).color(p.muted));
-                theme::caption(ui, p, format!("fonte: {}", g.source));
+                theme::caption(ui, p, trf!("fonte: {}", "source: {}", g.source));
             });
         });
         theme::sparkline(ui, p, &g.hist, vec2(ui.available_width(), 64.0), p.gauge(u), Some(100.0));
@@ -97,8 +109,8 @@ fn gpu_full(ui: &mut Ui, p: &Palette, g: &Gpu) {
         egui::Grid::new("gpu_stats").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
             let rows = [
                 ("VRAM", vram(g)),
-                ("Temperatura", opt(g.temp, " °C")),
-                ("Potência", opt(g.power, " W")),
+                (tr!("Temperatura", "Temperature"), opt(g.temp, " °C")),
+                (tr!("Potência", "Power"), opt(g.power, " W")),
                 ("Clock", g.clock.map_or_else(|| "—".into(), |c| format!("{c} MHz"))),
             ];
             for (k, v) in rows {

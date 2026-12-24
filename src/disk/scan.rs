@@ -43,7 +43,7 @@ pub fn start(ctx: Context, root: String, wiz: Option<PathBuf>, admin: bool) -> J
                 walk(&root, &cancel, &rows)
             }
         }))
-        .unwrap_or_else(|_| Err("o scanner falhou inesperadamente".into()));
+        .unwrap_or_else(|_| Err(tr!("o scanner falhou inesperadamente", "the scanner failed unexpectedly").into()));
         let _ = tx.send(res);
         ctx.request_repaint();
     });
@@ -62,7 +62,8 @@ fn via_wiztree(
     phase.store(PHASE_WIZTREE, Relaxed);
     let r = wiztree::run_export(exe, root, &csv_path, admin, cancel).and_then(|()| {
         phase.store(PHASE_PARSE, Relaxed);
-        let f = std::fs::File::open(&csv_path).map_err(|e| format!("não abri o CSV: {e}"))?;
+        let f =
+            std::fs::File::open(&csv_path).map_err(|e| trf!("não abri o CSV: {e}", "could not open the CSV: {e}"))?;
         wiztree::parse_csv(std::io::BufReader::with_capacity(1 << 20, f), root, cancel, rows)
     });
     let _ = std::fs::remove_file(&csv_path);
@@ -76,7 +77,7 @@ pub fn walk(root: &str, cancel: &AtomicBool, rows: &AtomicU64) -> Result<Report,
     let nroot = norm(root);
     let start = PathBuf::from(if nroot.len() == 2 { format!("{nroot}\\") } else { nroot.clone() });
     if !start.is_dir() {
-        return Err(format!("{} não é uma pasta acessível", start.display()));
+        return Err(trf!("{} não é uma pasta acessível", "{} is not an accessible folder", start.display()));
     }
     let stack = Mutex::new(vec![start]);
     let pending = AtomicUsize::new(1);
@@ -130,7 +131,7 @@ pub fn walk(root: &str, cancel: &AtomicBool, rows: &AtomicU64) -> Result<Report,
         hs.into_iter().filter_map(|h| h.join().ok()).collect()
     });
     if cancel.load(Relaxed) {
-        return Err("cancelado".into());
+        return Err(tr!("cancelado", "cancelled").into());
     }
     let mut stats = FileStats::default();
     let mut tot: HashMap<String, (u64, u64)> = HashMap::new();
@@ -162,7 +163,7 @@ pub fn walk(root: &str, cancel: &AtomicBool, rows: &AtomicU64) -> Result<Report,
         c.folder(k, *s, *f);
     }
     c.stats = stats;
-    Ok(c.finish("scanner interno"))
+    Ok(c.finish(tr!("scanner interno", "built-in scanner")))
 }
 
 #[cfg(test)]

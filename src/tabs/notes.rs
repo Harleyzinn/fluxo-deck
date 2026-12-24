@@ -97,7 +97,7 @@ impl NotesState {
             Err(e) => {
                 // keep dirty so we retry, but push the next try out
                 self.dirty_since = Some(Instant::now());
-                Some(format!("Falha ao salvar notas: {e}"))
+                Some(trf!("Falha ao salvar notas: {e}", "Could not save the notes: {e}"))
             }
         }
     }
@@ -106,15 +106,15 @@ impl NotesState {
         let p = cx.pal;
         ui.columns(2, |cols| {
             let ui = &mut cols[0];
-            theme::titled_card(ui, &p, "Tarefas", |ui| {
+            theme::titled_card(ui, &p, tr!("Tarefas", "Tasks"), |ui| {
                 ui.horizontal(|ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.new_task)
-                            .hint_text("Nova tarefa…")
+                            .hint_text(tr!("Nova tarefa…", "New task…"))
                             .desired_width(ui.available_width() - 110.0),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button("Adicionar").clicked() || enter) && !self.new_task.trim().is_empty() {
+                    if (ui.button(tr!("Adicionar", "Add")).clicked() || enter) && !self.new_task.trim().is_empty() {
                         self.data.tasks.push(Task { text: self.new_task.trim().to_string(), done: false });
                         self.new_task.clear();
                         self.touch();
@@ -122,11 +122,16 @@ impl NotesState {
                     }
                 });
                 ui.horizontal(|ui| {
-                    if ui.small_button("Limpar concluídas").clicked() {
+                    if ui.small_button(tr!("Limpar concluídas", "Clear completed")).clicked() {
                         self.remove(|_, t| t.done);
                     }
                     let n = self.removed.len();
-                    if n > 0 && ui.small_button("Desfazer").on_hover_text(format!("Trazer de volta: {n}")).clicked() {
+                    if n > 0
+                        && ui
+                            .small_button(tr!("Desfazer", "Undo"))
+                            .on_hover_text(trf!("Trazer de volta: {n}", "Bring back: {n}"))
+                            .clicked()
+                    {
                         self.undo();
                     }
                 });
@@ -160,7 +165,7 @@ impl NotesState {
                                 txt = txt.strikethrough().color(p.muted);
                             }
                             let r = ui.add(egui::Label::new(txt).selectable(false).sense(egui::Sense::click()));
-                            if r.on_hover_text("Clique para alterar").clicked() {
+                            if r.on_hover_text(tr!("Clique para alterar", "Click to edit")).clicked() {
                                 self.editing = Some((i, t.text.clone()));
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -177,7 +182,11 @@ impl NotesState {
                         });
                     }
                     if n == 0 {
-                        theme::caption(ui, &p, "Nada por aqui. Adicione a primeira tarefa.");
+                        theme::caption(
+                            ui,
+                            &p,
+                            tr!("Nada por aqui. Adicione a primeira tarefa.", "Nothing here. Add your first task."),
+                        );
                     }
                 });
                 if let Some(i) = remove {
@@ -194,10 +203,11 @@ impl NotesState {
             });
 
             let ui = &mut cols[1];
-            theme::titled_card(ui, &p, "Notas", |ui| {
+            theme::titled_card(ui, &p, tr!("Notas", "Notes"), |ui| {
                 let r = ui.add_sized(
                     ui.available_size(),
-                    egui::TextEdit::multiline(&mut self.data.notes).hint_text("Escreva livremente…"),
+                    egui::TextEdit::multiline(&mut self.data.notes)
+                        .hint_text(tr!("Escreva livremente…", "Write freely…")),
                 );
                 if r.changed() {
                     if self.data.notes.len() > MAX_NOTES_BYTES {

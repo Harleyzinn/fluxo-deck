@@ -52,11 +52,12 @@ pub fn create(data: &Path, folder: &Path, prefix: &str) -> Result<PathBuf, Strin
         }
     }
     if files.is_empty() {
-        return Err("Ainda não há dados para guardar".into());
+        return Err(tr!("Ainda não há dados para guardar", "There is no data to back up yet").into());
     }
     let b = Backup { app: APP.into(), version: crate::update::VERSION.into(), files };
     let path = folder.join(format!("{prefix}-{}.json", chrono::Local::now().format("%Y-%m-%d-%H%M%S")));
-    store::save_atomic(&path, &b).map_err(|e| format!("Falha ao salvar o backup: {e}"))?;
+    store::save_atomic(&path, &b)
+        .map_err(|e| trf!("Falha ao salvar o backup: {e}", "Could not save the backup: {e}"))?;
     Ok(path)
 }
 
@@ -74,14 +75,20 @@ pub fn list(folder: &Path) -> Vec<PathBuf> {
 }
 
 fn read(path: &Path) -> Result<Backup, String> {
-    let size = std::fs::metadata(path).map_err(|e| format!("Não consegui abrir o backup: {e}"))?.len();
+    let size = std::fs::metadata(path)
+        .map_err(|e| trf!("Não consegui abrir o backup: {e}", "Could not open the backup: {e}"))?
+        .len();
     if size > MAX_SIZE {
-        return Err("Esse arquivo é grande demais para ser um backup".into());
+        return Err(
+            tr!("Esse arquivo é grande demais para ser um backup", "This file is too big to be a backup").into()
+        );
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("Não consegui abrir o backup: {e}"))?;
-    let b: Backup = serde_json::from_slice(&bytes).map_err(|_| "Esse arquivo não é um backup do Fluxo Deck")?;
+    let bytes =
+        std::fs::read(path).map_err(|e| trf!("Não consegui abrir o backup: {e}", "Could not open the backup: {e}"))?;
+    let b: Backup = serde_json::from_slice(&bytes)
+        .map_err(|_| tr!("Esse arquivo não é um backup do Fluxo Deck", "This file is not a Fluxo Deck backup"))?;
     if b.app != APP || b.files.is_empty() {
-        return Err("Esse arquivo não é um backup do Fluxo Deck".into());
+        return Err(tr!("Esse arquivo não é um backup do Fluxo Deck", "This file is not a Fluxo Deck backup").into());
     }
     Ok(b)
 }
@@ -90,7 +97,8 @@ fn read(path: &Path) -> Result<Backup, String> {
 /// files when it closes, so they are only replaced on the next start.
 pub fn stage(backup: &Path, data: &Path) -> Result<(), String> {
     let b = read(backup)?;
-    store::save_atomic(&data.join(PENDING), &b).map_err(|e| format!("Falha ao preparar a restauração: {e}"))
+    store::save_atomic(&data.join(PENDING), &b)
+        .map_err(|e| trf!("Falha ao preparar a restauração: {e}", "Could not prepare the restore: {e}"))
 }
 
 /// Give up a staged restore (the restart did not work).
@@ -111,7 +119,8 @@ pub fn apply_pending(data: &Path, folder: &Path) -> Option<Result<(), String>> {
         }
         for name in FILES {
             if let Some(v) = b.files.get(name) {
-                store::save_atomic(&data.join(name), v).map_err(|e| format!("Falha ao restaurar {name}: {e}"))?;
+                store::save_atomic(&data.join(name), v)
+                    .map_err(|e| trf!("Falha ao restaurar {name}: {e}", "Could not restore {name}: {e}"))?;
             }
         }
         Ok(())

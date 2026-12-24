@@ -41,10 +41,10 @@ pub struct WeatherState {
 /// "há 5 min" style age.
 fn ago(secs: i64) -> String {
     match secs.max(0) {
-        s if s < 90 => "agora há pouco".into(),
-        s if s < 3600 => format!("há {} min", s / 60),
-        s if s < 86400 => format!("há {} h", s / 3600),
-        s => format!("há {} d", s / 86400),
+        s if s < 90 => tr!("agora há pouco", "just now").into(),
+        s if s < 3600 => trf!("há {} min", "{} min ago", s / 60),
+        s if s < 86400 => trf!("há {} h", "{} h ago", s / 3600),
+        s => trf!("há {} d", "{} d ago", s / 86400),
     }
 }
 
@@ -102,7 +102,7 @@ impl WeatherState {
                     self.err = Some(e);
                 }
                 Msg::Places(Ok(p)) => {
-                    self.err = if p.is_empty() { Some("nenhum resultado".into()) } else { None };
+                    self.err = if p.is_empty() { Some(tr!("nenhum resultado", "no results").into()) } else { None };
                     self.results = p;
                 }
                 Msg::Places(Err(e)) => self.err = Some(e),
@@ -123,7 +123,7 @@ impl WeatherState {
             }
             Err(e) => {
                 self.dirty = false; // don't spam; next change retries
-                Some(format!("Falha ao salvar clima: {e}"))
+                Some(trf!("Falha ao salvar clima: {e}", "Could not save the weather: {e}"))
             }
         }
     }
@@ -140,7 +140,7 @@ impl WeatherState {
         let mut add = None;
         let mut search = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            theme::titled_card(ui, &p, "Locais", |ui| {
+            theme::titled_card(ui, &p, tr!("Locais", "Places"), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (i, pl) in self.data.places.iter().enumerate() {
                         if ui.selectable_label(i == self.data.active, &pl.name).clicked() {
@@ -151,27 +151,37 @@ impl WeatherState {
                         }
                     }
                     if self.data.places.is_empty() {
-                        theme::caption(ui, &p, "Nenhum local salvo. Busque uma cidade abaixo.");
+                        theme::caption(
+                            ui,
+                            &p,
+                            tr!(
+                                "Nenhum local salvo. Busque uma cidade abaixo.",
+                                "No saved places. Search for a city below."
+                            ),
+                        );
                     }
                 });
                 ui.horizontal(|ui| {
                     let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.query).hint_text("Buscar cidade…").desired_width(220.0),
+                        egui::TextEdit::singleline(&mut self.query)
+                            .hint_text(tr!("Buscar cidade…", "Search for a city…"))
+                            .desired_width(220.0),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button("Buscar").clicked() || enter) && !self.query.trim().is_empty() {
+                    if (ui.button(tr!("Buscar", "Search")).clicked() || enter) && !self.query.trim().is_empty() {
                         search = true;
                     }
-                    if ui.add_enabled(self.place().is_some(), egui::Button::new("Atualizar")).clicked() {
+                    if ui.add_enabled(self.place().is_some(), egui::Button::new(tr!("Atualizar", "Refresh"))).clicked()
+                    {
                         self.refresh();
                     }
                     if self.busy {
-                        theme::caption(ui, &p, "carregando…");
+                        theme::caption(ui, &p, tr!("carregando…", "loading…"));
                     }
                 });
                 for r in &self.results {
                     ui.horizontal(|ui| {
-                        if ui.small_button("Adicionar").clicked() {
+                        if ui.small_button(tr!("Adicionar", "Add")).clicked() {
                             add = Some(r.clone());
                         }
                         ui.label(format!("{} · {}", r.name, r.country));
@@ -188,9 +198,9 @@ impl WeatherState {
                     let name = self.place().map(|x| x.name.clone()).unwrap_or_default();
                     let age = chrono::Utc::now().timestamp() - ts;
                     let badge = if self.online {
-                        format!("atualizado {}", ago(age))
+                        trf!("atualizado {}", "updated {}", ago(age))
                     } else {
-                        format!("offline · atualizado {}", ago(age))
+                        trf!("offline · atualizado {}", "offline · updated {}", ago(age))
                     };
                     current(ui, &p, &fc, &name, &badge);
                     ui.add_space(6.0);
@@ -198,9 +208,15 @@ impl WeatherState {
                     ui.add_space(6.0);
                     daily(ui, &p, &fc);
                 }
-                None if self.place().is_some() => {
-                    theme::caption(ui, &p, if self.busy { "Carregando…" } else { "Sem dados ainda." })
-                }
+                None if self.place().is_some() => theme::caption(
+                    ui,
+                    &p,
+                    if self.busy {
+                        tr!("Carregando…", "Loading…")
+                    } else {
+                        tr!("Sem dados ainda.", "No data yet.")
+                    },
+                ),
                 None => {}
             }
         });
@@ -234,7 +250,7 @@ impl WeatherState {
     /// Compact Home card.
     #[allow(dead_code)] // wired into Home by the integrator
     pub fn weather_card(&self, ui: &mut Ui, p: &theme::Palette) {
-        theme::titled_card(ui, p, "Clima", |ui| match (self.cached(), self.place()) {
+        theme::titled_card(ui, p, tr!("Clima", "Weather"), |ui| match (self.cached(), self.place()) {
             (Some(c), Some(pl)) => {
                 ui.horizontal(|ui| {
                     let (kind, label) = weather::wmo(c.fc.code, c.fc.is_day);
@@ -256,8 +272,8 @@ impl WeatherState {
                     ),
                 );
             }
-            (_, Some(_)) => theme::caption(ui, p, "carregando…"),
-            _ => theme::caption(ui, p, "adicione um local na aba Clima"),
+            (_, Some(_)) => theme::caption(ui, p, tr!("carregando…", "loading…")),
+            _ => theme::caption(ui, p, tr!("adicione um local na aba Clima", "add a place in the Weather tab")),
         });
     }
 }
@@ -276,12 +292,12 @@ fn current(ui: &mut Ui, p: &theme::Palette, fc: &Forecast, place: &str, badge: &
             egui::Grid::new("wx_now").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
                 let uv = fc.days.first().and_then(|d| d.uv).map_or("--".to_string(), |u| format!("{u:.0}"));
                 for (k, v) in [
-                    ("Sensação", format!("{:.0}°C", fc.feels)),
-                    ("Umidade", format!("{:.0}%", fc.humidity)),
-                    ("Vento", format!("{:.0} km/h", fc.wind)),
-                    ("Precipitação", format!("{:.1} mm", fc.precip)),
-                    ("UV máx", uv),
-                    ("Nascer / pôr", format!("{} / {}", fc.sunrise, fc.sunset)),
+                    (tr!("Sensação", "Feels like"), format!("{:.0}°C", fc.feels)),
+                    (tr!("Umidade", "Humidity"), format!("{:.0}%", fc.humidity)),
+                    (tr!("Vento", "Wind"), format!("{:.0} km/h", fc.wind)),
+                    (tr!("Precipitação", "Precipitation"), format!("{:.1} mm", fc.precip)),
+                    (tr!("UV máx", "Max UV"), uv),
+                    (tr!("Nascer / pôr", "Sunrise / sunset"), format!("{} / {}", fc.sunrise, fc.sunset)),
                 ] {
                     ui.label(RichText::new(k).small().color(p.muted));
                     ui.label(v);
@@ -294,9 +310,9 @@ fn current(ui: &mut Ui, p: &theme::Palette, fc: &Forecast, place: &str, badge: &
 }
 
 fn hourly(ui: &mut Ui, p: &theme::Palette, fc: &Forecast) {
-    theme::titled_card(ui, p, "Próximas 24 h", |ui| {
+    theme::titled_card(ui, p, tr!("Próximas 24 h", "Next 24 h"), |ui| {
         if fc.hours.len() < 2 {
-            theme::caption(ui, p, "sem dados horários");
+            theme::caption(ui, p, tr!("sem dados horários", "no hourly data"));
             return;
         }
         let n = fc.hours.len();
@@ -344,17 +360,17 @@ fn hourly(ui: &mut Ui, p: &theme::Palette, fc: &Forecast) {
 }
 
 fn daily(ui: &mut Ui, p: &theme::Palette, fc: &Forecast) {
-    theme::titled_card(ui, p, "7 dias", |ui| {
+    theme::titled_card(ui, p, tr!("7 dias", "7 days"), |ui| {
         let lo = fc.days.iter().map(|d| d.min).fold(f32::MAX, f32::min);
         let hi = fc.days.iter().map(|d| d.max).fold(f32::MIN, f32::max);
         let span = (hi - lo).max(1.0);
         for (i, d) in fc.days.iter().enumerate() {
             let name = match NaiveDate::parse_from_str(&d.date, "%Y-%m-%d") {
-                Ok(dt) if i == 0 => format!("Hoje {}", dt.format("%d/%m")),
+                Ok(dt) if i == 0 => trf!("Hoje {}", "Today {}", dt.format(tr!("%d/%m", "%b %-d"))),
                 Ok(dt) => format!(
                     "{} {}",
-                    crate::agenda::WD_SHORT[dt.weekday().num_days_from_monday() as usize],
-                    dt.format("%d/%m")
+                    crate::lang::named(crate::agenda::WD_SHORT[dt.weekday().num_days_from_monday() as usize]),
+                    dt.format(tr!("%d/%m", "%b %-d"))
                 ),
                 Err(_) => d.date.clone(),
             };

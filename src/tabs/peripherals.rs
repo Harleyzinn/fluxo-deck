@@ -78,7 +78,7 @@ fn role_icon(ui: &mut Ui, p: &Palette, role: Role, r: f32) {
 }
 
 fn level_text(d: &Device) -> String {
-    d.pct.map_or_else(|| "sem leitura".into(), |p| format!("{p}%"))
+    d.pct.map_or_else(|| tr!("sem leitura", "no reading").into(), |p| format!("{p}%"))
 }
 
 fn device_card(ui: &mut Ui, p: &Palette, d: &Device, at: &str) {
@@ -90,7 +90,7 @@ fn device_card(ui: &mut Ui, p: &Palette, d: &Device, at: &str) {
                 let kind = match d.role {
                     Role::Mouse => "mouse",
                     Role::Headset => "headset",
-                    Role::Other => "outro",
+                    Role::Other => tr!("outro", "other"),
                 };
                 theme::caption(ui, p, if d.id.is_empty() { kind.to_string() } else { format!("{kind} · {}", d.id) });
             });
@@ -107,11 +107,17 @@ fn device_card(ui: &mut Ui, p: &Palette, d: &Device, at: &str) {
         match d.pct {
             Some(v) => {
                 theme::hbar(ui, p, f32::from(v) / 100.0, p.text, 6.0);
-                let ch = if d.charging == Some(true) { " · carregando" } else { "" };
-                let when = if d.reason.is_empty() { format!("atualizado {at}") } else { d.reason.clone() };
-                theme::caption(ui, p, format!("fonte: {}{ch} · {when}", d.source));
+                let ch = if d.charging == Some(true) { tr!(" · carregando", " · charging") } else { "" };
+                let when = if d.reason.is_empty() { trf!("atualizado {at}", "updated {at}") } else { d.reason.clone() };
+                theme::caption(
+                    ui,
+                    p,
+                    trf!("fonte: {}{ch} · {when}", "source: {}{ch} · {when}", crate::lang::named(d.source)),
+                );
             }
-            None => theme::caption(ui, p, format!("{} (fonte: {})", d.reason, d.source)),
+            None => {
+                theme::caption(ui, p, trf!("{} (fonte: {})", "{} (source: {})", d.reason, crate::lang::named(d.source)))
+            }
         }
     });
 }
@@ -124,11 +130,11 @@ fn at_text(s: &Snap) -> String {
 #[allow(dead_code)] // wired into Home by the integrator
 pub fn peripherals_card(ui: &mut Ui, cx: &Cx, snap: &Snap) {
     let p = cx.pal;
-    theme::titled_card(ui, &p, "Periféricos", |ui| {
+    theme::titled_card(ui, &p, tr!("Periféricos", "Peripherals"), |ui| {
         if !snap.ready {
-            theme::caption(ui, &p, "Coletando...");
+            theme::caption(ui, &p, tr!("Coletando...", "Collecting..."));
         } else if snap.devices.is_empty() {
-            theme::caption(ui, &p, "Nenhum mouse/headset sem fio detectado");
+            theme::caption(ui, &p, tr!("Nenhum mouse/headset sem fio detectado", "No wireless mouse/headset detected"));
         }
         for d in snap.devices.iter().take(4) {
             ui.horizontal(|ui| {
@@ -147,29 +153,29 @@ pub fn show(ui: &mut Ui, cx: &Cx, snap: &Snap, notify: &mut bool) -> Action {
     let mut act = Action::default();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.horizontal(|ui| {
-            if ui.button("Atualizar").clicked() {
+            if ui.button(tr!("Atualizar", "Refresh")).clicked() {
                 act.refresh = true;
             }
-            act.changed = ui.checkbox(notify, "Avisar bateria baixa (20% e 10%)").changed();
-            theme::caption(ui, &p, format!("última leitura {}", at_text(snap)));
+            act.changed = ui.checkbox(notify, tr!("Avisar bateria baixa (20% e 10%)", "Warn about low battery (20% and 10%)")).changed();
+            theme::caption(ui, &p, trf!("última leitura {}", "last reading {}", at_text(snap)));
         });
         ui.add_space(6.0);
         if !snap.ready {
-            theme::card(ui, &p, |ui| ui.label(RichText::new("Coletando dados...").color(p.muted)));
+            theme::card(ui, &p, |ui| ui.label(RichText::new(tr!("Coletando dados...", "Collecting data...")).color(p.muted)));
         }
         for d in &snap.devices {
             device_card(ui, &p, d, &at_text(snap));
             ui.add_space(6.0);
         }
         if snap.ready && snap.devices.is_empty() {
-            theme::titled_card(ui, &p, "Nenhum periférico", |ui| theme::caption(ui, &p, "Nenhum mouse ou headset detectado. Veja o diagnóstico."));
+            theme::titled_card(ui, &p, tr!("Nenhum periférico", "No peripherals"), |ui| theme::caption(ui, &p, tr!("Nenhum mouse ou headset detectado. Veja o diagnóstico.", "No mouse or headset detected. See the diagnostics.")));
         }
         if snap.ready && !snap.helper_found {
-            theme::caption(ui, &p, "Para headsets suportados, coloque headsetcontrol.exe no PATH ou ao lado do Deck (não é baixado automaticamente):");
+            theme::caption(ui, &p, tr!("Para headsets suportados, coloque headsetcontrol.exe no PATH ou ao lado do Deck (não é baixado automaticamente):", "For supported headsets, put headsetcontrol.exe in PATH or next to the Deck (it is not downloaded automatically):"));
             ui.hyperlink(helper_url());
         }
         ui.add_space(6.0);
-        egui::CollapsingHeader::new("Diagnóstico (todas as camadas)").show(ui, |ui| {
+        egui::CollapsingHeader::new(tr!("Diagnóstico (todas as camadas)", "Diagnostics (all layers)")).show(ui, |ui| {
             for l in &snap.diag {
                 ui.label(RichText::new(l).monospace().small().color(p.muted));
             }

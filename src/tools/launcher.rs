@@ -20,7 +20,7 @@ pub struct LauncherData {
 pub fn launch(l: &Launcher) -> Result<(), String> {
     let t = l.target.trim().trim_matches('"');
     if t.is_empty() {
-        return Err("alvo vazio".into());
+        return Err(tr!("alvo vazio", "empty target").into());
     }
     if l.admin {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -30,8 +30,12 @@ pub fn launch(l: &Launcher) -> Result<(), String> {
             ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1)
         };
         // ShellExecuteW returns a value > 32 on success
-        if (r as usize) > 32 { Ok(()) } else { Err("não consegui abrir como administrador".into()) }
+        if (r as usize) > 32 {
+            Ok(())
+        } else {
+            Err(tr!("não consegui abrir como administrador", "could not open as administrator").into())
+        }
     } else {
-        open::that_detached(t).map_err(|e| format!("não consegui abrir: {e}"))
+        open::that_detached(t).map_err(|e| trf!("não consegui abrir: {e}", "could not open: {e}"))
     }
 }

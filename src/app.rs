@@ -8,10 +8,8 @@ use crate::tabs::{
     self, Cx, Tab, agenda::AgendaState, focus::FocusState, market::MarketState, money::MoneyState, neural::NeuralState,
     news::NewsState, notes::NotesState, roblox::RobloxState, usage::UsageState, weather::WeatherState,
 };
-use crate::theme::{self, Palette};
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, ViewportCommand, vec2,
-};
+use crate::theme::{self, Nav, Palette};
+use eframe::egui::{self, Align2, Color32, Frame, Margin, RichText, Sense, Stroke, ViewportCommand, vec2};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,11 +17,23 @@ use std::time::{Duration, Instant};
 const SETTINGS_DEBOUNCE: Duration = Duration::from_millis(600);
 /// Passed to the new copy so it waits for this one to close.
 pub const RESTART_ARG: &str = "--restart";
+/// The game needs the CPU more than the Deck does.
+const GAME_REFRESH_MS: u64 = 5000;
 const STATUS_TTL: Duration = Duration::from_secs(8);
 
 pub struct DeckApp {
     settings: Settings,
     pal: Palette,
+    themes: tabs::themes::ThemesUi,
+    /// accents of the album cover with this id
+    cover: Option<(u64, Option<[Color32; 2]>)>,
+    /// what was playing when the theme last changed by itself
+    song: Option<String>,
+    rotated: Instant,
+    /// when the secret of the theme was found
+    egg: Option<Instant>,
+    name_clicks: (u8, Instant),
+    konami: usize,
     tab: Tab,
     sampler: Sampler,
     snap: Arc<SysSnapshot>,
@@ -43,6 +53,11 @@ pub struct DeckApp {
     system: tabs::system::SystemState,
     /// a Roblox goal waiting for the banner to be free
     goal: Option<String>,
+    /// program filling another monitor: the Deck shows only the essentials
+    game: Option<String>,
+    /// the user came back to the Deck; stays until that program leaves the front
+    game_off: bool,
+    setup: tabs::setup::SetupState,
     /// when to turn the PC off, and whether the last-minute warning was given
     shutdown: Option<(Instant, bool)>,
     command: crate::command::CommandBox,
@@ -51,6 +66,7 @@ pub struct DeckApp {
     autostart: bool,
     agenda: AgendaState,
     disk: tabs::disk::DiskState,
+    network: tabs::network::NetworkState,
     tools: tabs::tools::ToolsState,
     settings_path: PathBuf,
     settings_dirty_at: Option<Instant>,
@@ -80,6 +96,32 @@ fn shutdown_step(at: Instant, warned: bool, now: Instant) -> Step {
         Step::Go
     } else {
         Step::Wait
+    }
+}
+
+fn quiet_button(ui: &mut egui::Ui, pal: &Palette, text: &str) -> bool {
+    ui.add(egui::Button::new(RichText::new(text).color(pal.muted)).frame(false)).clicked()
+}
+
+/// One entry of the menu; without a name it is just the icon, with the name on hover.
+fn nav_item(ui: &mut egui::Ui, pal: &Palette, t: Tab, sel: bool, size: egui::Vec2, name: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let col = crate::look::menu_item(ui.painter(), pal, rect, sel, resp.hovered(), t as usize + 1);
+    let icon = if name { rect.left_center() + vec2(22.0, 0.0) } else { rect.center() };
+    theme::draw_icon(ui.painter(), icon, 8.0, t.icon(), col);
+    if name {
+        let end = if pal.look.item == "num" { 62.0 } else { 46.0 };
+        crate::look::fit_text(
+            ui.painter(),
+            rect.left_center() + vec2(40.0, 0.0),
+            rect.width() - end,
+            t.label(),
+            14.5,
+            col,
+        );
+        resp.clicked()
+    } else {
+        resp.on_hover_text(t.label()).clicked()
     }
 }
 
@@ -119,21 +161,35 @@ impl DeckApp {
         warnings.extend(w);
         let (tools, w) = tabs::tools::ToolsState::new(&cc.egui_ctx);
         warnings.extend(w);
-        theme::install_fonts(&cc.egui_ctx);
-        theme::apply(&cc.egui_ctx, &settings);
+        if settings.auto_theme == store::AutoTheme::Start {
+            settings.look = tabs::themes::random(&settings);
+        }
+        let pal = Palette::new(&settings);
+        theme::apply(&cc.egui_ctx, &pal);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sampler = Sampler::start(cc.egui_ctx.clone(), settings.refresh_ms);
         let status = warnings.into_iter().next().map(|w| {
             let bad = w != crate::backup::RESTORED;
-            (w, Instant::now() + Duration::from_secs(20), bad)
+            (crate::lang::named(&w).to_string(), Instant::now() + Duration::from_secs(20), bad)
         });
         let status = if crate::update::post_update_flag() {
-            Some((format!("Atualizado para v{}", crate::update::VERSION), Instant::now() + STATUS_TTL, false))
+            Some((
+                trf!("Atualizado para v{}", "Updated to v{}", crate::update::VERSION),
+                Instant::now() + STATUS_TTL,
+                false,
+            ))
         } else {
             status
         };
         Self {
-            pal: Palette::new(&settings),
+            pal,
+            themes: Default::default(),
+            cover: None,
+            song: None,
+            rotated: Instant::now(),
+            egg: None,
+            name_clicks: (0, Instant::now()),
+            konami: 0,
             tab: Tab::from_index(settings.last_tab),
             snap: sampler.latest(),
             sampler,
@@ -148,6 +204,9 @@ impl DeckApp {
             low: Default::default(),
             system: Default::default(),
             goal: None,
+            game: None,
+            game_off: false,
+            setup: Default::default(),
             shutdown: None,
             command: Default::default(),
             clock: None,
@@ -158,6 +217,7 @@ impl DeckApp {
             hw: HwSampler::start(cc.egui_ctx.clone()),
             periph: crate::periph::PeriphSampler::start(cc.egui_ctx.clone()),
             disk,
+            network: Default::default(),
             tools,
             settings_path: dir.join("settings.json"),
             settings_dirty_at: None,
@@ -175,6 +235,7 @@ impl DeckApp {
     }
 
     fn mark_settings(&mut self) {
+        crate::lang::set(self.settings.english);
         self.settings_dirty_at.get_or_insert_with(Instant::now);
     }
 
@@ -183,7 +244,7 @@ impl DeckApp {
             Ok(()) => self.settings_dirty_at = None,
             Err(e) => {
                 self.settings_dirty_at = Some(Instant::now());
-                self.say(format!("Falha ao salvar configurações: {e}"), true);
+                self.say(trf!("Falha ao salvar configurações: {e}", "Could not save the settings: {e}"), true);
             }
         }
     }
@@ -206,7 +267,7 @@ impl DeckApp {
             .map(drop)
             .map_err(|e| {
                 crate::backup::unstage(&dir);
-                format!("Não consegui reiniciar o Deck: {e}")
+                trf!("Não consegui reiniciar o Deck: {e}", "Could not restart the Deck: {e}")
             })
     }
 
@@ -249,7 +310,7 @@ impl DeckApp {
     }
 
     /// Custom title bar, 1px outline and edge resizing (the window has no native decorations).
-    fn window_chrome(&self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    fn window_chrome(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         use theme::Icon;
         let pal = self.pal;
         let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
@@ -277,6 +338,19 @@ impl DeckApp {
                         egui::FontId::new(13.0, theme::semibold()),
                         pal.text,
                     );
+                    let name = egui::Rect::from_min_size(rect.min, vec2(130.0, rect.height()));
+                    let name = ui.interact(name, ui.scope_id().with("tb_name"), Sense::click_and_drag());
+                    if name.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    if name.clicked() {
+                        let (n, last) = self.name_clicks;
+                        let n = if last.elapsed() < Duration::from_secs(1) { n + 1 } else { 1 };
+                        self.name_clicks = (n % 5, Instant::now());
+                        if n == 5 {
+                            self.egg = Some(Instant::now());
+                        }
+                    }
                     let buttons = [
                         (Icon::Close, ViewportCommand::Close),
                         (if maximized { Icon::Restore } else { Icon::Max }, ViewportCommand::Maximized(!maximized)),
@@ -337,9 +411,145 @@ impl DeckApp {
         }
     }
 
+    /// The menu, where the theme or the user puts it.
+    fn menu(&mut self, ui: &mut egui::Ui, nav: Nav, goto: &mut Option<Tab>, quit: &mut bool) {
+        let pal = self.pal;
+        let side = |p: egui::Panel, w: f32| {
+            p.exact_size(w)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::new().fill(pal.panel).inner_margin(Margin::same(if w < 100.0 { 6 } else { 10 })))
+        };
+        let tabs = Tab::menu(&self.settings);
+        match nav {
+            Nav::Top | Nav::Bottom => {
+                let id = "nav_flat";
+                let bar = if nav == Nav::Top { egui::Panel::top(id) } else { egui::Panel::bottom(id) };
+                side(bar, 44.0).show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        *quit |= quiet_button(ui, &pal, tr!("Sair", "Quit"));
+                        if theme::icon_button(ui, &pal, theme::Icon::Search, true)
+                            .on_hover_text(tr!("Buscar  Ctrl+K", "Search  Ctrl+K"))
+                            .clicked()
+                        {
+                            self.command.toggle();
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            // names only when they all fit; the open tab always has its own
+                            let each = ui.available_width() / tabs.len() as f32 - 2.0;
+                            let names = each >= 104.0;
+                            let open = 118.0;
+                            let small =
+                                ((ui.available_width() - open) / (tabs.len() - 1).max(1) as f32 - 2.0).min(44.0);
+                            for t in tabs {
+                                let sel = self.tab == t;
+                                let w = if names {
+                                    each.min(130.0)
+                                } else if sel {
+                                    open
+                                } else {
+                                    small
+                                };
+                                if nav_item(ui, &pal, t, sel, vec2(w, 32.0), names || sel) {
+                                    *goto = Some(t);
+                                }
+                            }
+                        });
+                    });
+                });
+            }
+            _ => {
+                let rail = matches!(nav, Nav::RailLeft | Nav::RailRight);
+                let (left, right) = (egui::Panel::left("nav"), egui::Panel::right("nav_right"));
+                let panel = if matches!(nav, Nav::Right | Nav::RailRight) { right } else { left };
+                side(panel, if rail { 52.0 } else { 150.0 }).show(ui, |ui| {
+                    ui.add_space(4.0);
+                    // the title bar already shows the name, except in fullscreen where it is hidden
+                    if self.fullscreen && !rail {
+                        ui.label(RichText::new("FLUXO DECK").size(16.5).family(theme::semibold()).color(pal.accent));
+                        ui.add_space(8.0);
+                    }
+                    let nav_h = (ui.available_height() - if rail { 60.0 } else { 98.0 }).max(120.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(nav_h)
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            // rows get a little shorter before the list has to scroll
+                            let row = (nav_h / tabs.len() as f32 - 2.0).clamp(26.0, 32.0);
+                            for t in tabs {
+                                let size = vec2(ui.available_width(), row);
+                                if nav_item(ui, &pal, t, self.tab == t, size, !rail) {
+                                    *goto = Some(t);
+                                }
+                            }
+                        });
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                        *quit |= quiet_button(ui, &pal, tr!("Sair", "Quit"));
+                        if rail {
+                            if theme::icon_button(ui, &pal, theme::Icon::Search, true)
+                                .on_hover_text(tr!("Buscar  Ctrl+K", "Search  Ctrl+K"))
+                                .clicked()
+                            {
+                                self.command.toggle();
+                            }
+                            return;
+                        }
+                        theme::caption(ui, &pal, format!("v{}", crate::update::VERSION));
+                        theme::caption(
+                            ui,
+                            &pal,
+                            if self.fullscreen {
+                                tr!("F11 / Esc: janela", "F11 / Esc: window")
+                            } else {
+                                tr!("F11: tela cheia", "F11: full screen")
+                            },
+                        );
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr!("Buscar  Ctrl+K", "Search  Ctrl+K")).small().color(pal.muted),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            self.command.toggle();
+                        }
+                    });
+                });
+            }
+        }
+    }
+
     /// Tab whose data is really on screen: the clock hides them all, so samplers rest as on Foco.
     fn visible_tab(&self) -> Tab {
-        if self.clock.is_some() { Tab::Focus } else { self.tab }
+        if self.clock.is_some() || self.game.is_some() { Tab::Focus } else { self.tab }
+    }
+
+    fn track_game(&mut self) {
+        let mut now = self.usage.game().filter(|_| self.settings.game_mode && self.settings.setup_done);
+        self.game_off &= now.is_some();
+        if self.game_off {
+            now = None;
+        }
+        if now.is_some() != self.game.is_some() {
+            let ms = if now.is_some() { GAME_REFRESH_MS } else { self.settings.refresh_ms };
+            self.sampler.set_interval(ms);
+            if now.is_some() {
+                self.command.open = false;
+            }
+        }
+        self.game = now;
+    }
+
+    fn leave_game(&mut self) {
+        if self.game.take().is_some() {
+            self.game_off = true;
+            self.sampler.set_interval(self.settings.refresh_ms);
+        }
     }
 
     /// Open the clock after the configured idle time; close it on the next input if we opened it.
@@ -366,12 +576,12 @@ impl DeckApp {
             Frame::new()
                 .fill(pal.warn.gamma_multiply(0.3))
                 .stroke(Stroke::new(1.5, pal.warn))
-                .corner_radius(10)
+                .corner_radius(pal.look.radius)
                 .inner_margin(Margin::symmetric(14, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(msg.clone()).strong().color(pal.warn));
-                        if ui.button("Dispensar").clicked() {
+                        if ui.button(tr!("Dispensar", "Dismiss")).clicked() {
                             self.focus.alert = None;
                         }
                     });
@@ -384,15 +594,26 @@ impl DeckApp {
             Frame::new()
                 .fill(pal.card)
                 .stroke(Stroke::new(1.5, if left < 60 { pal.danger } else { pal.border }))
-                .corner_radius(10)
+                .corner_radius(pal.look.radius)
                 .inner_margin(Margin::symmetric(14, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("O PC vai desligar em {}", theme::fmt_clock(left))).strong());
-                        if ui.button("Cancelar").clicked() {
+                        ui.label(
+                            RichText::new(trf!(
+                                "O PC vai desligar em {}",
+                                "The PC will shut down in {}",
+                                theme::fmt_clock(left)
+                            ))
+                            .strong(),
+                        );
+                        if ui.button(tr!("Cancelar", "Cancel")).clicked() {
                             self.shutdown = None;
                         }
-                        theme::caption(ui, &pal, "só funciona com o Deck aberto");
+                        theme::caption(
+                            ui,
+                            &pal,
+                            tr!("só funciona com o Deck aberto", "only works while the Deck is open"),
+                        );
                     });
                 });
             ui.add_space(6.0);
@@ -407,11 +628,23 @@ impl DeckApp {
             Step::Warn => {
                 self.shutdown = Some((at, true));
                 ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
-                toast("O PC vai desligar em 1 minuto. Abra o Deck para cancelar.".into());
+                toast(
+                    tr!(
+                        "O PC vai desligar em 1 minuto. Abra o Deck para cancelar.",
+                        "The PC will shut down in 1 minute. Open the Deck to cancel."
+                    )
+                    .into(),
+                );
             }
             Step::Missed => {
                 self.shutdown = None;
-                self.say("Desligamento cancelado: o PC estava suspenso na hora marcada", true);
+                self.say(
+                    tr!(
+                        "Desligamento cancelado: o PC estava suspenso na hora marcada",
+                        "Shutdown cancelled: the PC was asleep at the set time"
+                    ),
+                    true,
+                );
             }
             Step::Go => {
                 self.shutdown = None;
@@ -427,6 +660,9 @@ impl DeckApp {
     fn clock_screen(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         egui::CentralPanel::default().frame(Frame::new().fill(pal.bg).inner_margin(Margin::same(14))).show(ui, |ui| {
+            if self.game.is_none() {
+                crate::scene::background(ui, ui.max_rect().expand(14.0), &pal);
+            }
             self.alerts(ui);
             let rect = ui.available_rect_before_wrap();
             let click = ui.interact(rect, ui.scope_id().with("clock_close"), Sense::click());
@@ -444,15 +680,95 @@ impl DeckApp {
                 let text = format!("{name} {}", theme::fmt_clock(left.as_secs() + 1));
                 paint(size * 0.72, text, size * 0.13, theme::semibold(), pal.text);
             }
+            if let Some(name) = &self.game {
+                let sys = &self.snap;
+                paint(-size * 0.8, name.clone(), size * 0.11, theme::semibold(), pal.muted);
+                for (x, what, v) in [(-0.55, "CPU", sys.cpu), (0.55, tr!("Memória", "Memory"), sys.mem_pct())] {
+                    let at = c + vec2(x * size, size * 0.98);
+                    let text = if sys.ready { format!("{what} {v:.0}%") } else { what.to_string() };
+                    let font = egui::FontId::new(size * 0.13, theme::semibold());
+                    ui.painter().text(at, Align2::CENTER_CENTER, text, font, pal.gauge(v));
+                    let bar = egui::Rect::from_center_size(at + vec2(0.0, size * 0.12), vec2(size * 0.9, 6.0));
+                    ui.painter().rect_filled(bar, 3, pal.card);
+                    let full = vec2(bar.width() * (v / 100.0).clamp(0.0, 1.0), bar.height());
+                    ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, full), 3, pal.gauge(v));
+                }
+                let (at, font) = (rect.center_bottom() - vec2(0.0, 6.0), egui::FontId::proportional(12.5));
+                ui.painter().text(
+                    at,
+                    Align2::CENTER_BOTTOM,
+                    tr!("Modo jogo · clique para voltar ao Deck", "Game mode · click to return to the Deck"),
+                    font,
+                    pal.muted,
+                );
+            }
             if click.clicked() {
                 self.clock = None;
+                self.leave_game();
             }
         });
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context) {
-        self.pal = Palette::new(&self.settings);
-        theme::apply(ctx, &self.settings);
+        self.pal = self.themes.look(&self.settings).0;
+        if let Some(c) = self.cover.and_then(|c| c.1).filter(|_| self.settings.cover_colors) {
+            self.pal = self.pal.with_cover(c);
+        }
+        if !self.settings.animated {
+            self.pal.look.fx = "none";
+        }
+        theme::apply(ctx, &self.pal);
+    }
+
+    /// Theme changes nobody clicked: end of a trial, day and night, rotation, album cover.
+    fn track_theme(&mut self, ctx: &egui::Context) {
+        use store::AutoTheme as A;
+        let mut changed = self.themes.tick(ctx);
+        let auto = self.settings.auto_theme;
+        // the editor and the gallery can also use the cover
+        if self.settings.cover_colors || auto == A::Song || self.themes.open {
+            let (song, thumb) = self.media.playing();
+            let id = thumb.as_ref().map(|t| t.id);
+            if self.cover.map(|c| c.0) != id {
+                self.cover = thumb.map(|t| (t.id, theme::cover_colors(&t.rgba)));
+                changed |= self.settings.cover_colors;
+            }
+            if song.is_some() && song != self.song {
+                // the song already playing when this was turned on is not a change
+                if self.song.is_some() && auto == A::Song {
+                    self.settings.look = tabs::themes::random(&self.settings);
+                    self.mark_settings();
+                    changed = true;
+                }
+                self.song = song;
+            }
+        }
+        let wait = match auto {
+            A::Quarter => Duration::from_secs(15 * 60),
+            A::Hour => Duration::from_secs(3600),
+            _ => Duration::MAX,
+        };
+        if self.rotated.elapsed() >= wait {
+            self.rotated = Instant::now();
+            self.settings.look = tabs::themes::random(&self.settings);
+            self.mark_settings();
+            changed = true;
+        }
+        if auto == A::DayNight {
+            let hour = chrono::Timelike::hour(&chrono::Local::now());
+            let want = tabs::themes::of_hour(&self.settings, hour).to_string();
+            if want != self.settings.theme_id() {
+                self.settings.look = want;
+                self.mark_settings();
+                changed = true;
+            }
+        }
+        if matches!(auto, A::DayNight | A::Quarter | A::Hour) {
+            ctx.request_repaint_after(Duration::from_secs(60));
+        }
+        if changed {
+            self.apply_theme(ctx);
+        }
     }
 
     fn run_command(&mut self, ctx: &egui::Context, a: crate::command::Action) -> Option<Tab> {
@@ -466,49 +782,82 @@ impl DeckApp {
             }
             Action::AddTask(t) => {
                 self.notes.add_task(&t);
-                self.say(format!("Tarefa adicionada: {t}"), false);
+                self.say(trf!("Tarefa adicionada: {t}", "Task added: {t}"), false);
             }
             Action::Note(t) => {
                 self.notes.add_note(&t);
-                self.say(format!("Anotado: {t}"), false);
+                self.say(trf!("Anotado: {t}", "Noted: {t}"), false);
             }
             Action::Remind(at, what) => {
-                self.say(format!("Lembrete para {}: {what}", at.format("%d/%m às %H:%M")), false);
+                self.say(
+                    trf!(
+                        "Lembrete para {}: {what}",
+                        "Reminder for {}: {what}",
+                        at.format(tr!("%d/%m às %H:%M", "%b %-d at %H:%M"))
+                    ),
+                    false,
+                );
                 self.agenda.add_reminder(at, what);
             }
             Action::Timer(d) => {
                 self.focus.start_timer(d);
-                self.say(format!("Timer de {} iniciado", theme::fmt_clock(d.as_secs())), false);
+                self.say(trf!("Timer de {} iniciado", "{} timer started", theme::fmt_clock(d.as_secs())), false);
             }
             Action::TogglePomodoro => {
                 self.focus.toggle_pomodoro(&self.settings);
-                self.say("Pomodoro alternado", false);
+                self.say(tr!("Pomodoro alternado", "Pomodoro toggled"), false);
             }
             Action::ClockMode => self.clock = Some(false),
             Action::Copy(t) => {
-                self.say(format!("Copiado: {t}"), false);
+                self.say(trf!("Copiado: {t}", "Copied: {t}"), false);
                 ctx.copy_text(t);
             }
             Action::Password(n) => match crate::win::password(n).map(|p| crate::win::copy_secret(&p)) {
-                Some(Ok(())) => self.say(format!("Senha de {n} caracteres copiada (fora dos históricos)"), false),
+                Some(Ok(())) => self.say(
+                    trf!(
+                        "Senha de {n} caracteres copiada (fora dos históricos)",
+                        "{n}-character password copied (kept out of clipboard histories)"
+                    ),
+                    false,
+                ),
                 Some(Err(e)) => self.say(e, true),
-                None => self.say("O Windows não gerou números aleatórios", true),
+                None => self.say(
+                    tr!("O Windows não gerou números aleatórios", "Windows did not generate random numbers"),
+                    true,
+                ),
             },
             Action::Theme(i) => {
-                self.settings.theme = i;
+                tabs::themes::choose(&mut self.settings, i);
                 self.apply_theme(ctx);
                 self.mark_settings();
             }
+            Action::RandomTheme => {
+                let id = tabs::themes::random(&self.settings);
+                tabs::themes::choose(&mut self.settings, id);
+                self.apply_theme(ctx);
+                self.mark_settings();
+            }
+            Action::Themes => {
+                self.themes.open = true;
+                return Some(Tab::Settings);
+            }
             Action::Shutdown(d) => {
                 self.shutdown = Some((Instant::now() + d, d <= Duration::from_secs(60)));
-                self.say(format!("O PC vai desligar em {}", theme::fmt_clock(d.as_secs())), false);
+                self.say(
+                    trf!("O PC vai desligar em {}", "The PC will shut down in {}", theme::fmt_clock(d.as_secs())),
+                    false,
+                );
             }
             Action::CancelShutdown => {
-                let msg = if self.shutdown.take().is_some() { "Desligamento cancelado" } else { "Nada agendado" };
+                let msg = if self.shutdown.take().is_some() {
+                    tr!("Desligamento cancelado", "Shutdown cancelled")
+                } else {
+                    tr!("Nada agendado", "Nothing scheduled")
+                };
                 self.say(msg, false);
             }
             Action::Spend(cents, what) => match self.money.spend(cents, what, chrono::Local::now().date_naive()) {
-                Ok(()) => self.say(format!("Gasto lançado: {}", tabs::money::brl(cents)), false),
+                Ok(()) => self.say(trf!("Gasto lançado: {}", "Expense added: {}", tabs::money::brl(cents)), false),
                 Err(e) => self.say(e, true),
             },
             Action::Qr(text) => {
@@ -517,7 +866,7 @@ impl DeckApp {
             }
             Action::LockPc => {
                 if !crate::win::lock_pc() {
-                    self.say("O Windows não deixou bloquear o PC", true);
+                    self.say(tr!("O Windows não deixou bloquear o PC", "Windows did not allow locking the PC"), true);
                 }
             }
         }
@@ -531,6 +880,7 @@ impl DeckApp {
             0
         } else {
             match tab {
+                _ if self.game.is_some() => 1,
                 Tab::Home => 1,
                 Tab::System => 2,
                 _ => 0,
@@ -544,7 +894,8 @@ impl DeckApp {
         } else if own_media {
             2
         } else {
-            home
+            let theme = self.settings.cover_colors || self.settings.auto_theme == store::AutoTheme::Song;
+            home.max(u8::from(theme || self.themes.open))
         });
         self.hw.set_level(if minimized {
             0
@@ -553,7 +904,7 @@ impl DeckApp {
         } else {
             home
         });
-        self.periph.set_notify(self.settings.notify_battery);
+        self.periph.set_notify(self.settings.notify_battery && self.game.is_none());
         self.periph.set_level(u8::from(!minimized && matches!(tab, Tab::Home | Tab::Peripherals)));
         // timers and reminders must fire even on tabs that otherwise never repaint, and while minimized
         if let Some(d) = self.focus.next_deadline(Instant::now()) {
@@ -567,7 +918,8 @@ impl DeckApp {
         if minimized {
             return;
         }
-        let secs_visible = matches!(tab, Tab::Home | Tab::Focus);
+        // in a game the sampler sets the pace
+        let secs_visible = matches!(tab, Tab::Home | Tab::Focus) && self.game.is_none();
         if secs_visible {
             // wake right after the next whole second so the clock never lags
             let ms = 1000 - u64::from(chrono::Timelike::nanosecond(&chrono::Local::now()) / 1_000_000 % 1000);
@@ -602,16 +954,20 @@ impl eframe::App for DeckApp {
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
         self.snap = self.sampler.latest();
 
-        let rest = self.focus.break_due(Instant::now(), self.settings.break_every_min, crate::win::idle());
+        self.track_theme(ctx);
+        self.track_game();
+        // breaks, goals and low space or battery wait for the game to end; timers, reminders and usage limits do not
+        let quiet = self.game.is_some();
+        let rest = !quiet && self.focus.break_due(Instant::now(), self.settings.break_every_min, crate::win::idle());
         let done = self.focus.tick(Instant::now(), &self.settings);
         // left for the next frame when a timer needs the banner now
         let mut limit = if done || rest { None } else { self.usage.take_alert() };
         // waits for the banner to be free, so it never replaces another warning
-        if self.settings.notify_low && limit.is_none() && !done && !rest && self.focus.alert.is_none() {
+        if self.settings.notify_low && !quiet && limit.is_none() && !done && !rest && self.focus.alert.is_none() {
             limit = self.low.check(&self.snap, Instant::now());
         }
         self.goal = self.roblox.watch(ctx).or(self.goal.take());
-        if limit.is_none() && !done && !rest && self.focus.alert.is_none() {
+        if limit.is_none() && !quiet && !done && !rest && self.focus.alert.is_none() {
             limit = self.goal.take();
         }
         let passed = limit.is_some();
@@ -663,7 +1019,7 @@ impl eframe::App for DeckApp {
 
         self.track_window(ctx);
         let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
-        if !minimized {
+        if !minimized && self.game.is_none() {
             self.track_idle(ctx);
         }
         // Esc closes whatever is on top first; only then does it leave fullscreen
@@ -709,90 +1065,59 @@ impl eframe::App for DeckApp {
             goto = Tab::menu(&self.settings).get(i).copied();
         }
 
+        if toggle_cmd || digit.is_some() {
+            self.leave_game();
+        }
+
         self.window_chrome(&ctx, ui);
-        if self.clock.is_some() {
+        if crate::scene::konami(&ctx, &mut self.konami) {
+            self.egg = Some(Instant::now());
+        }
+        if let Some(t) = self.egg.map(|e| e.elapsed().as_secs_f32()) {
+            if t < crate::scene::EGG_SECS {
+                crate::scene::secret(&ctx, ui.max_rect(), &pal, t);
+            } else {
+                self.egg = None;
+            }
+        }
+        if !self.settings.setup_done {
+            self.command.open = false;
+            let frame = Frame::new().fill(pal.bg).inner_margin(Margin::same(14));
+            if egui::CentralPanel::default()
+                .frame(frame)
+                .show(ui, |ui| self.setup.show(ui, &pal, &mut self.settings))
+                .inner
+            {
+                self.mark_settings();
+            }
+            return;
+        }
+        if self.clock.is_some() || self.game.is_some() {
             self.clock_screen(ui);
             return;
         }
 
-        egui::Panel::left("nav")
-            .exact_size(150.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(pal.panel).inner_margin(Margin::same(10)))
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                // the title bar already shows the name, except in fullscreen where it is hidden
-                if self.fullscreen {
-                    ui.label(RichText::new("FLUXO DECK").size(16.5).family(theme::semibold()).color(pal.accent));
-                    ui.add_space(8.0);
-                }
-                let nav_h = (ui.available_height() - 98.0).max(120.0);
-                egui::ScrollArea::vertical()
-                    .max_height(nav_h)
-                    .auto_shrink([false, true])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        let tabs = Tab::menu(&self.settings);
-                        // rows get a little shorter before the list has to scroll
-                        let row = (nav_h / tabs.len() as f32 - 2.0).clamp(26.0, 32.0);
-                        for t in tabs {
-                            let sel = self.tab == t;
-                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row), Sense::click());
-                            let bg = if sel {
-                                pal.accent.gamma_multiply(0.22)
-                            } else if resp.hovered() {
-                                pal.card
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
-                            if sel {
-                                let bar = egui::Rect::from_min_size(
-                                    rect.left_top() + vec2(0.0, 8.0),
-                                    vec2(3.0, rect.height() - 16.0),
-                                );
-                                ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
-                            }
-                            let col = if sel { pal.text } else { pal.muted };
-                            theme::draw_icon(ui.painter(), rect.left_center() + vec2(22.0, 0.0), 8.0, t.icon(), col);
-                            ui.painter().text(
-                                rect.left_center() + vec2(40.0, 0.0),
-                                Align2::LEFT_CENTER,
-                                t.label(),
-                                egui::FontId::proportional(14.5),
-                                col,
-                            );
-                            if resp.clicked() {
-                                goto = Some(t);
-                            }
-                        }
-                    });
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("Sair").color(pal.muted)).frame(false)).clicked() {
-                        quit = true;
-                    }
-                    theme::caption(ui, &pal, format!("v{}", crate::update::VERSION));
-                    if self.fullscreen {
-                        theme::caption(ui, &pal, "F11 / Esc: janela");
-                    } else {
-                        theme::caption(ui, &pal, "F11: tela cheia");
-                    }
-                    if ui
-                        .add(egui::Button::new(RichText::new("Buscar  Ctrl+K").small().color(pal.muted)).frame(false))
-                        .clicked()
-                    {
-                        self.command.toggle();
-                    }
-                });
-            });
+        let nav = self.themes.look(&self.settings).1;
+        self.menu(ui, nav, &mut goto, &mut quit);
 
-        egui::Panel::bottom("status")
-            .exact_size(24.0)
+        let (bar, line) = match pal.look.dock {
+            "top" => (egui::Panel::top("status_top"), Frame::new().fill(pal.panel)),
+            // a pill apart from the edges
+            "float" => (
+                egui::Panel::bottom("status"),
+                Frame::new().fill(pal.card).corner_radius(12).outer_margin(Margin {
+                    left: 14,
+                    right: 14,
+                    top: 0,
+                    bottom: 8,
+                }),
+            ),
+            _ => (egui::Panel::bottom("status"), Frame::new().fill(pal.panel)),
+        };
+        bar.exact_size(if pal.look.dock == "float" { 32.0 } else { 24.0 })
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(pal.panel).inner_margin(Margin::symmetric(14, 3)))
+            .frame(line.inner_margin(Margin::symmetric(14, 3)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| match &self.status {
                     Some((msg, _, err)) => {
@@ -800,12 +1125,14 @@ impl eframe::App for DeckApp {
                     }
                     None => {
                         let mut parts = vec![match self.notes.open_tasks().count() {
-                            0 => "nenhuma tarefa aberta".to_string(),
-                            1 => "1 tarefa aberta".to_string(),
-                            n => format!("{n} tarefas abertas"),
+                            0 => tr!("nenhuma tarefa aberta", "no open tasks").to_string(),
+                            1 => tr!("1 tarefa aberta", "1 open task").to_string(),
+                            n => trf!("{n} tarefas abertas", "{n} open tasks"),
                         }];
                         parts.extend(
-                            self.usage.today(chrono::Local::now().date_naive()).map(|t| format!("uso do PC hoje: {t}")),
+                            self.usage
+                                .today(chrono::Local::now().date_naive())
+                                .map(|t| trf!("uso do PC hoje: {t}", "PC use today: {t}")),
                         );
                         if self.tab == Tab::Neural {
                             parts.push(self.neural.summary());
@@ -819,6 +1146,7 @@ impl eframe::App for DeckApp {
         let mut ch = tabs::settings::Changes::default();
 
         egui::CentralPanel::default().frame(Frame::new().fill(pal.bg).inner_margin(Margin::same(14))).show(ui, |ui| {
+            crate::scene::background(ui, ui.max_rect().expand(14.0), &pal);
             if crate::update::banner(ui, &pal, &mut self.updater, &mut self.settings) {
                 self.mark_settings();
             }
@@ -878,7 +1206,13 @@ impl eframe::App for DeckApp {
                 Tab::Roblox => self.roblox.show(ui, &cx),
                 Tab::Money => self.money.show(ui, &cx),
                 Tab::Disk => self.disk.show(ui, &cx),
+                Tab::Network => self.network.show(ui, &cx),
                 Tab::Tools => self.tools.show(ui, &cx),
+                Tab::Settings if self.themes.open => {
+                    let cover = self.cover.and_then(|c| c.1);
+                    let c = self.themes.show(ui, &pal, &mut self.settings, cover);
+                    (ch.theme, ch.any) = (c.look, c.any);
+                }
                 Tab::Settings => {
                     ch = tabs::settings::show(
                         ui,
@@ -903,9 +1237,16 @@ impl eframe::App for DeckApp {
             && let Err(e) = crate::win::set_autostart(self.autostart)
         {
             self.autostart = crate::win::autostart();
-            self.say(format!("Não consegui mudar o início automático: {e}"), true);
+            self.say(
+                trf!("Não consegui mudar o início automático: {e}", "Could not change starting with Windows: {e}"),
+                true,
+            );
         }
+        self.themes.open |= ch.themes;
         if let Some(t) = goto {
+            if t != Tab::Settings && self.themes.leave() {
+                ch.theme = true;
+            }
             self.tab = t;
             self.settings.last_tab = t.index();
             self.mark_settings();
@@ -925,7 +1266,7 @@ impl eframe::App for DeckApp {
         if ch.backup {
             self.save_all();
             match crate::backup::create(&store::data_dir(), &crate::backup::folder(), "backup") {
-                Ok(_) => self.say("Backup feito", false),
+                Ok(_) => self.say(tr!("Backup feito", "Backup done"), false),
                 Err(e) => self.say(e, true),
             }
             self.backup.found = None;
@@ -936,6 +1277,10 @@ impl eframe::App for DeckApp {
                 Err(e) => self.say(e, true),
             }
         }
+        if ch.setup {
+            self.setup.redo = true;
+            self.settings.setup_done = false;
+        }
         if ch.reset_window {
             self.settings.window_pos = None;
             self.settings.window_size = None;
@@ -944,7 +1289,7 @@ impl eframe::App for DeckApp {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(1280.0, 720.0)));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(80.0, 80.0)));
-            self.say("Janela redefinida.", false);
+            self.say(tr!("Janela redefinida.", "Window reset."), false);
             ch.any = true;
         }
         if ch.any {
@@ -968,6 +1313,7 @@ impl eframe::App for DeckApp {
         self.weather.stop();
         self.market.stop();
         self.usage.stop();
+        self.roblox.stop();
         self.agenda.stop();
         self.settings.nn = self.neural.cfg.clone();
         let _ = store::save_atomic(&self.settings_path, &self.settings);

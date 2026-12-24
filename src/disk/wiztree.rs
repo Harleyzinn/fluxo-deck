@@ -61,7 +61,7 @@ pub fn parse_csv<R: Read>(src: R, root: &str, cancel: &AtomicBool, rows: &Atomic
         match rd.read_byte_record(&mut rec) {
             Ok(true) => {}
             Ok(false) => break,
-            Err(e) => return Err(format!("CSV inválido: {e}")),
+            Err(e) => return Err(trf!("CSV inválido: {e}", "invalid CSV: {e}")),
         }
         let Some(first) = rec.get(0) else { continue };
         let name = String::from_utf8_lossy(first);
@@ -77,7 +77,7 @@ pub fn parse_csv<R: Read>(src: R, root: &str, cancel: &AtomicBool, rows: &Atomic
         }
         let n = rows.fetch_add(1, Relaxed);
         if n.is_multiple_of(8192) && cancel.load(Relaxed) {
-            return Err("cancelado".into());
+            return Err(tr!("cancelado", "cancelled").into());
         }
         if name.ends_with('\\') {
             col.folder(name, num(&rec, 1), num(&rec, 5));
@@ -86,7 +86,11 @@ pub fn parse_csv<R: Read>(src: R, root: &str, cancel: &AtomicBool, rows: &Atomic
         }
     }
     if !seen_header {
-        return Err("CSV sem linhas de dados (versão do WizTree não suportada?)".into());
+        return Err(tr!(
+            "CSV sem linhas de dados (versão do WizTree não suportada?)",
+            "CSV without data rows (unsupported WizTree version?)"
+        )
+        .into());
     }
     Ok(col.finish("WizTree"))
 }
@@ -131,7 +135,9 @@ pub fn run_export(exe: &Path, root: &str, csv_path: &Path, admin: bool, cancel: 
     sei.nShow = 0; // SW_HIDE
     // SAFETY: sei is fully initialised above.
     if unsafe { ShellExecuteExW(&mut sei) } == 0 || sei.hProcess.is_null() {
-        return Err("Não consegui iniciar o WizTree (UAC negado?).".into());
+        return Err(
+            tr!("Não consegui iniciar o WizTree (UAC negado?).", "Could not start WizTree (UAC denied?).").into()
+        );
     }
     let h = sei.hProcess;
     let start = Instant::now();
@@ -141,10 +147,10 @@ pub fn run_export(exe: &Path, root: &str, csv_path: &Path, admin: bool, cancel: 
             break Ok(());
         }
         if cancel.load(Relaxed) {
-            break Err("cancelado".to_string());
+            break Err(tr!("cancelado", "cancelled").to_string());
         }
         if start.elapsed() > TIMEOUT {
-            break Err("WizTree demorou mais de 10 min.".to_string());
+            break Err(tr!("WizTree demorou mais de 10 min.", "WizTree took more than 10 min.").to_string());
         }
     };
     if res.is_err() {
@@ -154,7 +160,11 @@ pub fn run_export(exe: &Path, root: &str, csv_path: &Path, admin: bool, cancel: 
     // SAFETY: handle owned by us.
     unsafe { CloseHandle(h) };
     res?;
-    if csv_path.is_file() { Ok(()) } else { Err("WizTree terminou sem gerar o CSV.".into()) }
+    if csv_path.is_file() {
+        Ok(())
+    } else {
+        Err(tr!("WizTree terminou sem gerar o CSV.", "WizTree finished without creating the CSV.").into())
+    }
 }
 
 #[cfg(test)]

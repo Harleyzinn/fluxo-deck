@@ -1,11 +1,115 @@
 //! Themes, palette and small shared widgets (cards, bars, sparklines, formatters).
 
+use crate::look::Look;
 use crate::store::Settings;
 use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Shape, Stroke,
-    TextStyle, Ui, Vec2, epaint::Mesh, vec2,
+    self, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, TextStyle, Ui, Vec2,
+    epaint::Mesh, vec2,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Nav {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+    RailLeft,
+    RailRight,
+}
+
+/// A theme of the user: six colours, and the Fluxo Music theme its code is based on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MyTheme {
+    pub id: String,
+    pub name: String,
+    pub base: String,
+    /// bg, panel, text, muted, accent, second
+    pub c: [u32; 6],
+}
+
+/// Theme that comes with the Deck, ready to show.
+pub struct Ready {
+    pub id: String,
+    pub name: &'static str,
+    /// "deck", "games", "anime", "design", "mood", "music" or "cinema"
+    pub group: &'static str,
+    pub nav: Nav,
+    /// the six colours of the Fluxo Music themes; None for the Deck's own
+    pub six: Option<[u32; 6]>,
+    pub pal: Palette,
+}
+
+/// The Deck's own themes, then the ones of Fluxo Music (themes.tsv, taken from its registry).
+pub fn catalog() -> &'static [Ready] {
+    static ALL: OnceLock<Vec<Ready>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let own = THEMES.iter().enumerate().map(|(i, t)| Ready {
+            id: format!("deck{i}"),
+            name: t.name,
+            group: "deck",
+            nav: Nav::Left,
+            six: None,
+            pal: Palette::ten(t.c, i == 0),
+        });
+        let fluxo = include_str!("themes.tsv").lines().filter_map(|l| {
+            let f: Vec<&'static str> = l.split('\t').collect();
+            let mut c = [0; 6];
+            for (c, hex) in c.iter_mut().zip(f.get(4..10)?) {
+                *c = u32::from_str_radix(hex, 16).ok()?;
+            }
+            let nav = match f[3] {
+                "right" => Nav::Right,
+                "top" => Nav::Top,
+                "bottom" => Nav::Bottom,
+                "rail-left" => Nav::RailLeft,
+                "rail-right" => Nav::RailRight,
+                _ => Nav::Left,
+            };
+            Some(Ready { id: f[0].into(), name: f[1], group: f[2], nav, six: Some(c), pal: Palette::six(c) })
+        });
+        let look = |mut t: Ready| {
+            t.pal.look = crate::look::of(&t.id);
+            t
+        };
+        own.chain(fluxo).map(look).collect()
+    })
+}
+
+pub fn ready(id: &str) -> Option<&'static Ready> {
+    catalog().iter().find(|t| t.id == id)
+}
+
+/// Two accents from an album cover: the strongest hue, and the strongest one far from it.
+pub fn cover_colors(rgba: &[u8]) -> Option<[Color32; 2]> {
+    let mut hues = [(0.0f32, [0.0f32; 3]); 12];
+    for c in rgba.as_chunks::<4>().0 {
+        let h = egui::ecolor::Hsva::from_srgb([c[0], c[1], c[2]]);
+        if h.s < 0.3 || h.v < 0.2 {
+            continue;
+        }
+        let (w, hue) = (h.s * h.v, &mut hues[(h.h * 12.0) as usize % 12]);
+        hue.0 += w;
+        for (sum, v) in hue.1.iter_mut().zip(c) {
+            *sum += f32::from(*v) * w;
+        }
+    }
+    let strongest = |skip: Option<usize>| {
+        let far = |i: usize| skip.is_none_or(|s| (3..=9).contains(&((i + 12 - s) % 12)));
+        (0..12).filter(|i| far(*i) && hues[*i].0 > 0.0).max_by(|a, b| hues[*a].0.total_cmp(&hues[*b].0))
+    };
+    let color = |i: usize| {
+        let [r, g, b] = hues[i].1.map(|v| (v / hues[i].0) as u8);
+        Color32::from_rgb(r, g, b)
+    };
+    // a speck of colour on a grey cover does not count
+    let first = strongest(None).filter(|i| hues[*i].0 > rgba.len() as f32 / 4.0 * 0.01)?;
+    Some([color(first), strongest(Some(first)).map_or_else(|| color(first), color)])
+}
 
 pub struct Theme {
     pub name: &'static str,
@@ -54,19 +158,108 @@ pub struct Palette {
     pub light: bool,
     /// the black and white theme: pictures are shown in grey too
     pub mono: bool,
+    /// font, shapes, layout, background and secret
+    pub look: Look,
 }
 
 impl Palette {
     pub fn new(s: &Settings) -> Self {
-        let [bg, panel, card, border, text, muted, accent, ok, warn, danger] =
-            THEMES.get(s.theme).unwrap_or(&THEMES[0]).c.map(rgb);
-        let mut accent = ACCENTS.get(s.accent).and_then(|a| a.1).unwrap_or(accent);
-        // a pale accent on the light theme would vanish: pull it towards the text colour until it shows
-        while contrast(accent, card) < 3.0 && accent != text {
-            accent = mix(accent, text, 0.1);
-        }
+        Self::of(&s.theme_id(), s)
+    }
+
+    /// Theme with this id and the accent the user chose.
+    pub fn of(id: &str, s: &Settings) -> Self {
+        let mine = s.my_themes.iter().find(|t| t.id == id);
+        let p = mine.map(Self::mine).or_else(|| ready(id).map(|t| t.pal)).unwrap_or(catalog()[0].pal);
+        p.with_accent(ACCENTS.get(s.accent).and_then(|a| a.1).unwrap_or(p.accent))
+    }
+
+    /// A theme of the user: its colours, and the look of the theme it started from.
+    pub fn mine(t: &MyTheme) -> Self {
+        Self { look: crate::look::of(&t.base), ..Self::six(t.c) }
+    }
+
+    fn ten(c: [u32; 10], mono: bool) -> Self {
+        let [bg, panel, card, border, text, muted, accent, ok, warn, danger] = c.map(rgb);
         let light = luminance(card) > 0.5;
-        Self { bg, panel, card, border, text, muted, accent, ok, warn, danger, light, mono: s.theme == 0 }
+        Self { bg, panel, card, border, text, muted, accent, ok, warn, danger, light, mono, look: crate::look::of("") }
+            .with_accent(accent)
+    }
+
+    /// Fluxo Music colours. They were chosen for another layout, so each is adjusted only as far as needed to be read.
+    pub fn six(c: [u32; 6]) -> Self {
+        let [mut bg, mut card, text, muted, accent, second] = c.map(rgb);
+        let ink = ink(card);
+        let paper = if ink == Color32::BLACK { Color32::WHITE } else { Color32::BLACK };
+        while contrast(ink, card) < 9.0 {
+            card = mix(card, paper, 0.1);
+        }
+        while contrast(ink, bg) < 9.0 {
+            bg = mix(bg, card, 0.15);
+        }
+        let panel = mix(bg, card, 0.5);
+        let fit = |mut c: Color32, min: f32| {
+            while [bg, panel, card].iter().any(|b| contrast(c, *b) < min) && c != ink {
+                c = mix(c, ink, 0.08);
+            }
+            c
+        };
+        let light = ink == Color32::BLACK;
+        let [good, warn, danger] =
+            if light { [0x2F7D4F, 0x8A5200, 0xB3261E] } else { [0x8FD3A8, 0xF2C46D, 0xFF8A80] }.map(rgb);
+        let text = fit(text, 7.0);
+        // the second accent also means "all right", which red would contradict
+        let red = second.r() > second.g().saturating_add(50) && second.r() > second.b().saturating_add(30);
+        let ok = fit(if red { good } else { second }, 4.5);
+        Self {
+            bg,
+            panel,
+            card,
+            border: mix(card, text, 0.18),
+            text,
+            muted: fit(muted, 4.5),
+            accent: fit(accent, 3.0),
+            ok,
+            warn: fit(warn, 4.5),
+            danger: fit(danger, 4.5),
+            light,
+            mono: false,
+            look: crate::look::of(""),
+        }
+    }
+
+    /// A pale accent on a light theme would vanish: pull it towards the text colour until it shows.
+    pub fn with_accent(mut self, mut accent: Color32) -> Self {
+        while contrast(accent, self.card) < 3.0 && accent != self.text {
+            accent = mix(accent, self.text, 0.1);
+        }
+        self.accent = accent;
+        self
+    }
+
+    /// Accents taken from the album cover.
+    pub fn with_cover(self, [first, second]: [Color32; 2]) -> Self {
+        let mut p = self.with_accent(first);
+        p.ok = self.with_accent(second).accent;
+        while contrast(p.ok, p.card) < 4.5 && p.ok != p.text {
+            p.ok = mix(p.ok, p.text, 0.1);
+        }
+        p.mono = false;
+        p
+    }
+
+    /// What makes these colours hard to read as they were typed.
+    pub fn warnings(c: [u32; 6]) -> Vec<&'static str> {
+        let [_, panel, text, muted, accent, _] = c.map(rgb);
+        [
+            (text, 4.5, tr!("o texto fica difícil de ler", "the text is hard to read")),
+            (muted, 3.0, tr!("o texto fraco quase some", "the faint text almost disappears")),
+            (accent, 3.0, tr!("o destaque aparece pouco", "the accent barely shows")),
+        ]
+        .into_iter()
+        .filter(|(c, min, _)| contrast(*c, panel) < *min)
+        .map(|w| w.2)
+        .collect()
     }
 
     /// `card` moved towards the text colour: `by` 0..=255.
@@ -119,21 +312,21 @@ const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-pub fn apply(ctx: &egui::Context, s: &Settings) {
-    let p = Palette::new(s);
+pub fn apply(ctx: &egui::Context, p: &Palette) {
+    crate::look::use_font(ctx, p.look.font);
     let mut v = if p.light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = p.bg;
     v.window_fill = p.panel;
     v.extreme_bg_color = p.bg;
     v.faint_bg_color = p.card;
     v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(p.look.radius.min(14));
+    v.menu_corner_radius = CornerRadius::same(p.look.radius.min(10));
     v.override_text_color = Some(p.text);
     v.selection.bg_fill = p.accent.gamma_multiply(0.35);
     v.selection.stroke = Stroke::new(1.0, p.accent);
     v.hyperlink_color = p.accent;
-    let r = CornerRadius::same(7);
+    let r = CornerRadius::same(p.look.radius.min(12) * 7 / 10);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.card;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
@@ -178,67 +371,15 @@ pub fn light() -> FontFamily {
     FontFamily::Name("light".into())
 }
 
-/// Use Segoe UI (shipped with Windows) as the main font; egui's built-in fonts stay as fallback
-/// for glyphs it lacks. Nothing is bundled, so a missing file just keeps the default look.
-pub fn install_fonts(ctx: &egui::Context) {
-    let dir =
-        std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts");
-    let mut fonts = egui::FontDefinitions::default();
-    let mut load = |name: &str, file: &str| match std::fs::read(dir.join(file)) {
-        Ok(b) => {
-            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(b)));
-            true
-        }
-        Err(_) => false,
-    };
-    let (regular, semi, thin) =
-        (load("segoe", "segoeui.ttf"), load("segoe-semi", "seguisb.ttf"), load("segoe-light", "segoeuisl.ttf"));
-    let (sym, mono) = (load("segoe-sym", "seguisym.ttf"), load("cascadia", "CascadiaMono.ttf"));
-    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
-    if regular {
-        prop.insert(0, "segoe".into());
-    }
-    if sym {
-        prop.push("segoe-sym".into());
-    }
-    // egui panics on an unknown family, so both names are always bound, even with the files missing
-    let base = prop.clone();
-    for (family, file, found) in [(semibold(), "segoe-semi", semi), (light(), "segoe-light", thin)] {
-        let mut list = base.clone();
-        if found {
-            list.insert(0, file.into());
-        }
-        fonts.families.insert(family, list);
-    }
-    if mono {
-        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "cascadia".into());
-    }
-    ctx.set_fonts(fonts);
-}
-
-/// Rounded card. Returns whatever the closure returns.
+/// Card in the shape of the theme. Returns whatever the closure returns.
 pub fn card<R>(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(10)
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            // stacked cards share the same width, whatever is inside
-            let w = ui.available_width();
-            if ui.layout().main_dir().is_vertical() && w.is_finite() {
-                ui.set_min_width(w);
-            }
-            add(ui)
-        })
-        .inner
+    crate::look::card(ui, p, add)
 }
 
-/// Card with a small muted caption on top.
+/// Card with a title on top.
 pub fn titled_card<R>(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     card(ui, p, |ui| {
-        ui.label(RichText::new(title.to_uppercase()).small().family(semibold()).color(p.muted));
-        ui.add_space(2.0);
+        crate::look::title(ui, p, title);
         add(ui)
     })
 }
@@ -255,7 +396,7 @@ pub fn big(text: impl Into<String>, size: f32, color: Color32) -> RichText {
 pub fn hbar(ui: &mut Ui, p: &Palette, frac: f32, color: Color32, height: f32) {
     let w = ui.available_width().max(10.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
-    let r = CornerRadius::same((height / 2.0) as u8);
+    let r = CornerRadius::same(if p.look.radius < 3 { 0 } else { (height / 2.0) as u8 });
     ui.painter().rect_filled(rect, r, p.bg);
     let f = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
     if f > 0.0 {
@@ -322,7 +463,7 @@ pub fn thousands(digits: &str) -> String {
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push('.');
+            out.push(if crate::lang::english() { ',' } else { '.' });
         }
         out.push(c);
     }
@@ -351,9 +492,12 @@ pub fn fmt_uptime(secs: u64) -> String {
 
 /// "terça, 22/12/2026"
 pub fn fmt_date(d: &chrono::DateTime<chrono::Local>) -> String {
+    if crate::lang::english() {
+        return d.format("%A, %B %-d, %Y").to_string();
+    }
     let dia = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
         [chrono::Datelike::weekday(d).num_days_from_monday() as usize];
-    format!("{dia}, {}", d.format("%d/%m/%Y"))
+    format!("{dia}, {}", d.format(tr!("%d/%m/%Y", "%b %-d, %Y")))
 }
 
 pub fn fmt_clock(secs: u64) -> String {
@@ -395,6 +539,10 @@ pub enum Icon {
     Hourglass,
     Blocks,
     Coin,
+    Star,
+    Eye,
+    Search,
+    Net,
 }
 
 /// Draw `icon` centred on `c`, fitting a square of half-size `r`.
@@ -508,6 +656,27 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
             p.rect_stroke(rect(-0.95, 0.05, -0.1, 0.9), 0, s, egui::StrokeKind::Inside);
             p.rect_stroke(rect(0.1, 0.05, 0.95, 0.9), 0, s, egui::StrokeKind::Inside);
         }
+        Icon::Star => {
+            let pts = (0..10)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (i as f32 / 5.0 - 0.5);
+                    let d = if i % 2 == 0 { 1.0 } else { 0.42 };
+                    pt(a.cos() * d, a.sin() * d)
+                })
+                .collect();
+            p.add(Shape::closed_line(pts, s));
+        }
+        Icon::Eye => {
+            p.add(Shape::closed_line(
+                vec![pt(-1.0, 0.0), pt(-0.5, -0.5), pt(0.5, -0.5), pt(1.0, 0.0), pt(0.5, 0.5), pt(-0.5, 0.5)],
+                s,
+            ));
+            p.circle_filled(c, r * 0.28, col);
+        }
+        Icon::Search => {
+            p.circle_stroke(pt(-0.2, -0.2), r * 0.6, s);
+            line(pt(0.25, 0.25), pt(0.85, 0.85));
+        }
         Icon::Coin => {
             p.circle_stroke(c, r * 0.95, s);
             line(pt(0.0, -0.7), pt(0.0, 0.7));
@@ -528,6 +697,14 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, col: Color32) {
                 line(pt(k, 0.55), pt(k, 0.95));
                 line(pt(-0.55, k), pt(-0.95, k));
                 line(pt(0.55, k), pt(0.95, k));
+            }
+        }
+        Icon::Net => {
+            p.circle_filled(c, r * 0.16, col);
+            for (x, y) in [(-0.8, -0.6), (0.8, -0.6), (0.0, 0.85)] {
+                let o = pt(x, y);
+                line(c, o);
+                p.circle_filled(o, r * 0.18, col);
             }
         }
     }
@@ -576,6 +753,34 @@ mod tests {
                 assert!(contrast(ink(p.accent), p.accent) >= 4.5);
             }
         }
+    }
+
+    #[test]
+    fn fluxo_themes_are_readable() {
+        assert_eq!(catalog().len(), THEMES.len() + 252);
+        for t in catalog().iter().filter(|t| t.six.is_some()) {
+            for accent in 0..ACCENTS.len() {
+                let p = Palette::of(&t.id, &Settings { accent, ..Settings::default() });
+                for bg in [p.bg, p.panel, p.card] {
+                    for (what, c, min) in
+                        [("text", p.text, 6.9), ("muted", p.muted, 4.4), ("ok", p.ok, 4.4), ("danger", p.danger, 4.4)]
+                    {
+                        let r = contrast(c, bg);
+                        assert!(r >= min, "{}: {what} on {bg:?} is {r:.1}", t.id);
+                    }
+                }
+                assert!(contrast(p.accent, p.card) >= 3.0, "{}", t.id);
+            }
+        }
+    }
+
+    #[test]
+    fn colors_from_a_cover() {
+        let px = |c: [u8; 3], n: usize| [c[0], c[1], c[2], 255].repeat(n);
+        let cover = [px([200, 30, 30], 60), px([20, 60, 220], 30), px([128, 128, 128], 200)].concat();
+        let [a, b] = cover_colors(&cover).expect("colours");
+        assert!(a.r() > 150 && b.b() > 150);
+        assert!(cover_colors(&px([90, 90, 90], 50)).is_none() && cover_colors(&[]).is_none());
     }
 
     #[test]

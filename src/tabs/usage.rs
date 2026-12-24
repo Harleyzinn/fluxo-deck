@@ -31,6 +31,9 @@ struct UsageData {
     limits: BTreeMap<String, u32>,
     #[serde(skip)]
     alert: Option<String>,
+    /// program filling a whole monitor right now
+    #[serde(skip)]
+    game: Option<String>,
 }
 
 impl UsageData {
@@ -64,16 +67,45 @@ impl UsageData {
     }
 }
 
-/// Program in front right now as (key, label), or None when nobody is at the PC.
-fn current() -> Option<(String, String)> {
+struct Front {
+    name: String,
+    label: String,
+    /// fills a whole monitor, and is neither the desktop nor this app
+    full: bool,
+}
+
+/// Program in front right now, or None on the lock screen.
+fn front() -> Option<Front> {
     let (pid, fullscreen) = crate::win::foreground()?;
     let crate::media::Program { name, label } = crate::media::program(pid)?;
-    // the desktop also "fills the screen", and so does this app on its monitor
-    let watching = fullscreen && pid != std::process::id() && !name.eq_ignore_ascii_case("explorer");
-    if name.eq_ignore_ascii_case("LockApp") || (crate::win::idle() >= AWAY && !watching) {
-        return None;
+    let full = fullscreen && pid != std::process::id() && !name.eq_ignore_ascii_case("explorer");
+    (!name.eq_ignore_ascii_case("LockApp")).then_some(Front { name, label, full })
+}
+
+impl Front {
+    /// Watching a video in full screen is not playing.
+    fn is_game(&self) -> bool {
+        const VIDEO: [&str; 16] = [
+            "chrome",
+            "msedge",
+            "firefox",
+            "opera",
+            "brave",
+            "vivaldi",
+            "vlc",
+            "mpc-hc",
+            "mpc-be",
+            "mpv",
+            "potplayer",
+            "wmplayer",
+            "video.ui",
+            "microsoft.media.player",
+            "netflix",
+            "powerpnt",
+        ];
+        let name = self.name.to_lowercase();
+        self.full && !VIDEO.iter().any(|v| name.starts_with(v)) && name != "applicationframehost"
     }
-    Some((pretty(&name), label))
 }
 
 fn pretty(name: &str) -> String {
@@ -81,7 +113,7 @@ fn pretty(name: &str) -> String {
         return "Fluxo Deck".into();
     }
     if name.eq_ignore_ascii_case("explorer") {
-        return "Explorador de Arquivos".into();
+        return tr!("Explorador de Arquivos", "File Explorer").into();
     }
     let mut c = name.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
@@ -90,7 +122,7 @@ fn pretty(name: &str) -> String {
 fn fmt(secs: u32) -> String {
     let m = secs / 60;
     match m {
-        0 => "menos de 1 min".into(),
+        0 => tr!("menos de 1 min", "less than 1 min").into(),
         1..60 => format!("{m} min"),
         _ => format!("{} h {:02} min", m / 60, m % 60),
     }
@@ -121,15 +153,28 @@ impl UsageState {
                 let secs = last.elapsed().as_secs();
                 last += Duration::from_secs(secs);
                 // a long gap means the PC was asleep
-                let paused = lock(&d).paused;
+                let front = front();
+                let game = front.as_ref().filter(|f| f.is_game()).map(|f| f.label.clone());
+                let paused = {
+                    let mut d = lock(&d);
+                    if d.game != game {
+                        d.game = game;
+                        ctx.request_repaint();
+                    }
+                    d.paused
+                };
                 if secs <= 3 * TICK.as_secs()
                     && !paused
-                    && let Some((app, label)) = current()
+                    && let Some(Front { name, label, .. }) = front.filter(|f| f.full || crate::win::idle() < AWAY)
                 {
+                    let app = pretty(&name);
                     let mut d = lock(&d);
                     if d.add(chrono::Local::now().date_naive(), &app, secs as u32) {
                         let limit = fmt(d.limits[&app] * 60);
-                        d.alert = Some(format!("Você passou do limite de {limit} de {label} hoje"));
+                        d.alert = Some(trf!(
+                            "Você passou do limite de {limit} de {label} hoje",
+                            "You went over the {limit} limit for {label} today"
+                        ));
                         ctx.request_repaint();
                     }
                     if d.names.get(&app) != Some(&label) {
@@ -152,7 +197,14 @@ impl UsageState {
     }
 
     fn save(&self) -> Option<String> {
-        store::save_atomic(&self.path, &*lock(&self.data)).err().map(|e| format!("Falha ao salvar: {e}"))
+        store::save_atomic(&self.path, &*lock(&self.data))
+            .err()
+            .map(|e| trf!("Falha ao salvar: {e}", "Could not save: {e}"))
+    }
+
+    /// Game (or any program that is not a video) filling a monitor right now.
+    pub fn game(&self) -> Option<String> {
+        lock(&self.data).game.clone()
     }
 
     /// Warning of a limit just passed, once.
@@ -182,24 +234,28 @@ impl UsageState {
         let today = cx.now.date_naive();
         let mut changed = false;
         ui.horizontal(|ui| {
-            for (n, label) in [(1, "Hoje"), (7, "7 dias"), (30, "30 dias")] {
+            for (n, label) in [(1, tr!("Hoje", "Today")), (7, tr!("7 dias", "7 days")), (30, tr!("30 dias", "30 days"))]
+            {
                 ui.selectable_value(&mut self.period, n, label);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.confirm_clear {
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr!("Cancelar", "Cancel")).clicked() {
                         self.confirm_clear = false;
                     }
-                    if ui.button(RichText::new("Apagar tudo mesmo").color(p.danger)).clicked() {
+                    if ui
+                        .button(RichText::new(tr!("Apagar tudo mesmo", "Really delete everything")).color(p.danger))
+                        .clicked()
+                    {
                         lock(&self.data).days.clear();
                         self.confirm_clear = false;
                         changed = true;
                     }
-                } else if ui.button("Apagar registro").clicked() {
+                } else if ui.button(tr!("Apagar registro", "Delete the record")).clicked() {
                     self.confirm_clear = true;
                 }
                 let mut on = !lock(&self.data).paused;
-                if ui.checkbox(&mut on, "Registrar").changed() {
+                if ui.checkbox(&mut on, tr!("Registrar", "Record")).changed() {
                     lock(&self.data).paused = !on;
                     changed = true;
                 }
@@ -216,11 +272,11 @@ impl UsageState {
         let d = lock(&self.data);
         let (apps, total) = d.top(today, self.period);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            theme::titled_card(ui, &p, "Últimos 7 dias", |ui| {
+            theme::titled_card(ui, &p, tr!("Últimos 7 dias", "Last 7 days"), |ui| {
                 week_chart(ui, &p, &d, today);
             });
             ui.add_space(6.0);
-            theme::titled_card(ui, &p, "Por programa", |ui| {
+            theme::titled_card(ui, &p, tr!("Por programa", "By program"), |ui| {
                 ui.label(theme::big(fmt(total), 34.0, p.text));
                 ui.add_space(4.0);
                 for (app, secs) in apps.iter().take(20) {
@@ -231,10 +287,10 @@ impl UsageState {
                         let drag = egui::DragValue::new(&mut m)
                             .range(0..=960)
                             .speed(1.0)
-                            .custom_formatter(|v, _| if v < 1.0 { "sem limite".into() } else { format!("limite {}", fmt(v as u32 * 60)) });
+                            .custom_formatter(|v, _| if v < 1.0 { tr!("sem limite", "no limit").into() } else { trf!("limite {}", "limit {}", fmt(v as u32 * 60)) });
                         ui.scope(|ui| {
                             ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
-                            ui.add(drag).on_hover_text("Limite por dia: arraste, ou clique e digite os minutos");
+                            ui.add(drag).on_hover_text(tr!("Limite por dia: arraste, ou clique e digite os minutos", "Daily limit: drag, or click and type the minutes"));
                         });
                         if m != old {
                             new_limit = Some((app.clone(), m));
@@ -249,18 +305,18 @@ impl UsageState {
                     let col = if over { p.danger } else { p.accent };
                     theme::hbar(ui, &p, *secs as f32 / apps[0].1.max(1) as f32, col, 6.0);
                     if over {
-                        ui.label(RichText::new("passou do limite de hoje").small().color(p.danger));
+                        ui.label(RichText::new(tr!("passou do limite de hoje", "over today's limit")).small().color(p.danger));
                     }
                     ui.add_space(4.0);
                 }
                 if apps.is_empty() {
-                    theme::caption(ui, &p, if d.paused { "registro pausado" } else { "contando a partir de agora…" });
+                    theme::caption(ui, &p, if d.paused { tr!("registro pausado", "recording paused") } else { tr!("contando a partir de agora…", "counting from now on…") });
                 }
             });
             theme::caption(
                 ui,
                 &p,
-                "Conta só o programa da janela da frente, com o Deck aberto. Fica só neste PC, por 30 dias; títulos de janelas e sites não são registrados.",
+                tr!("Conta só o programa da janela da frente, com o Deck aberto. Fica só neste PC, por 30 dias; títulos de janelas e sites não são registrados.", "Counts only the program in the front window, while the Deck is open. Stays on this PC, for 30 days; window titles and sites are not recorded."),
             );
         });
         drop(d);
@@ -280,7 +336,7 @@ impl UsageState {
         let p = cx.pal;
         let d = lock(&self.data);
         let (apps, total) = d.top(cx.now.date_naive(), 1);
-        theme::titled_card(ui, &p, "Tempo de uso hoje", |ui| {
+        theme::titled_card(ui, &p, tr!("Tempo de uso hoje", "Screen time today"), |ui| {
             ui.label(theme::big(fmt(total), 30.0, p.text));
             for (app, secs) in apps.iter().take(3) {
                 ui.horizontal(|ui| {
@@ -291,7 +347,7 @@ impl UsageState {
                 });
             }
             if d.paused {
-                theme::caption(ui, &p, "registro pausado");
+                theme::caption(ui, &p, tr!("registro pausado", "recording paused"));
             }
         });
     }
@@ -303,9 +359,9 @@ fn week_chart(ui: &mut Ui, p: &Palette, d: &UsageData, today: NaiveDate) {
         .map(|i| {
             let day = today - Days::new(i);
             let secs: u32 = d.days.get(&day).map_or(0, |m| m.values().sum());
-            let name = crate::agenda::WD_SHORT[day.weekday().num_days_from_monday() as usize];
+            let name = crate::lang::named(crate::agenda::WD_SHORT[day.weekday().num_days_from_monday() as usize]);
             let text = if secs >= 60 { format!("{}:{:02}", secs / 3600, secs / 60 % 60) } else { String::new() };
-            (if i == 0 { "hoje" } else { name }.to_string(), secs as f32, text)
+            (if i == 0 { tr!("hoje", "today") } else { name }.to_string(), secs as f32, text)
         })
         .collect();
     theme::bars(ui, p, &days);
@@ -314,6 +370,13 @@ fn week_chart(ui: &mut Ui, p: &Palette, d: &UsageData, today: NaiveDate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn games_fill_the_screen_and_are_not_videos() {
+        let is = |name: &str, full| Front { name: name.into(), label: String::new(), full }.is_game();
+        assert!(is("RobloxPlayerBeta", true) && !is("RobloxPlayerBeta", false));
+        assert!(!is("chrome", true) && !is("msedge", true) && !is("PotPlayerMini64", true));
+    }
 
     #[test]
     fn sums_and_forgets() {
@@ -359,6 +422,6 @@ mod tests {
     #[test]
     #[ignore = "reads the real foreground window"]
     fn real_foreground() {
-        println!("{:?} -> {:?}", crate::win::foreground(), current());
+        println!("{:?} -> {:?}", crate::win::foreground(), front().map(|f| (f.is_game(), f.label)));
     }
 }

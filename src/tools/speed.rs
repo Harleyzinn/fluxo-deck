@@ -66,7 +66,7 @@ impl SpeedTest {
             if l.phase.is_some() {
                 return;
             }
-            (l.phase, l.now, l.err) = (Some("Conectando…"), Outcome::default(), None);
+            (l.phase, l.now, l.err) = (Some(tr!("Conectando…", "Connecting…")), Outcome::default(), None);
         }
         let (live, path) = (self.live.clone(), self.path.clone());
         let spawned = std::thread::Builder::new().name("speed".into()).spawn(move || {
@@ -83,7 +83,9 @@ impl SpeedTest {
                     l.now = o.clone();
                     l.past.insert(0, o);
                     l.past.truncate(KEEP);
-                    l.err = store::save_atomic(&path, &l.past).err().map(|e| format!("falha ao salvar: {e}"));
+                    l.err = store::save_atomic(&path, &l.past)
+                        .err()
+                        .map(|e| trf!("falha ao salvar: {e}", "could not save: {e}"));
                 }
                 Err(e) => l.err = Some(e),
             }
@@ -103,8 +105,8 @@ fn run(mut tell: impl FnMut(&'static str, &Outcome)) -> Result<Outcome, String> 
     let mut times = vec![];
     for i in 0..8 {
         let t = Instant::now();
-        let mut r = agent.get(format!("{HOST}/cdn-cgi/trace")).call().map_err(|e| format!("rede: {e}"))?;
-        r.body_mut().read_to_vec().map_err(|e| format!("rede: {e}"))?;
+        let mut r = agent.get(format!("{HOST}/cdn-cgi/trace")).call().map_err(|e| trf!("rede: {e}", "network: {e}"))?;
+        r.body_mut().read_to_vec().map_err(|e| trf!("rede: {e}", "network: {e}"))?;
         // the first ones also pay for opening the connection
         if i >= 2 {
             times.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -126,7 +128,8 @@ fn run(mut tell: impl FnMut(&'static str, &Outcome)) -> Result<Outcome, String> 
         Ok(())
     };
     let base = o.clone();
-    o.down = measure(&get, |v| tell("Medindo download…", &Outcome { down: v, ..base.clone() }))?;
+    o.down =
+        measure(&get, |v| tell(tr!("Medindo download…", "Measuring download…"), &Outcome { down: v, ..base.clone() }))?;
 
     let post = |count: &AtomicU64, stop: &AtomicBool| {
         let mut body = Zeros { left: REQUEST, count, stop };
@@ -138,7 +141,7 @@ fn run(mut tell: impl FnMut(&'static str, &Outcome)) -> Result<Outcome, String> 
             .map_err(|e| e.to_string())
     };
     let base = o.clone();
-    o.up = measure(&post, |v| tell("Medindo upload…", &Outcome { up: v, ..base.clone() }))?;
+    o.up = measure(&post, |v| tell(tr!("Medindo upload…", "Measuring upload…"), &Outcome { up: v, ..base.clone() }))?;
     Ok(o)
 }
 
@@ -201,8 +204,8 @@ fn measure(
     });
     match failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
         // one dropped connection does not spoil the measure, but an early refusal does
-        Some(e) if start.elapsed() < WARMUP || speed <= 0.0 => Err(format!("rede: {e}")),
-        _ if speed <= 0.0 => Err("a conexão não respondeu".into()),
+        Some(e) if start.elapsed() < WARMUP || speed <= 0.0 => Err(trf!("rede: {e}", "network: {e}")),
+        _ if speed <= 0.0 => Err(tr!("a conexão não respondeu", "the connection did not respond").into()),
         _ => Ok(speed),
     }
 }

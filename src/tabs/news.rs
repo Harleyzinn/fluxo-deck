@@ -107,8 +107,9 @@ fn clean(s: &str) -> String {
 
 /// Site name and headlines of an RSS or Atom document.
 fn parse(xml: &str) -> Result<(String, Vec<Item>), String> {
-    let doc = Document::parse(xml.trim_start_matches('\u{feff}').trim_start())
-        .map_err(|_| "o endereço não é um feed RSS/Atom válido".to_string())?;
+    let doc = Document::parse(xml.trim_start_matches('\u{feff}').trim_start()).map_err(|_| {
+        tr!("o endereço não é um feed RSS/Atom válido", "the address is not a valid RSS/Atom feed").to_string()
+    })?;
     // same namespace as the parent, so <media:title> is not taken for <title>
     fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
         n.children().find(|c| c.tag_name().name() == name && c.tag_name().namespace() == n.tag_name().namespace())
@@ -140,7 +141,7 @@ fn parse(xml: &str) -> Result<(String, Vec<Item>), String> {
         .take(MAX_PER_FEED)
         .collect();
     if items.is_empty() {
-        return Err("nenhuma notícia encontrada nesse endereço".into());
+        return Err(tr!("nenhuma notícia encontrada nesse endereço", "no news found at this address").into());
     }
     Ok((text(head, "title"), items))
 }
@@ -149,10 +150,10 @@ pub fn ago(ts: i64, now: i64) -> String {
     let m = (now - ts).max(0) / 60;
     match m {
         _ if ts == 0 => String::new(),
-        0 => "agora".into(),
-        1..60 => format!("há {m} min"),
-        60..1440 => format!("há {} h", m / 60),
-        _ => format!("há {} d", m / 1440),
+        0 => tr!("agora", "now").into(),
+        1..60 => trf!("há {m} min", "{m} min ago"),
+        60..1440 => trf!("há {} h", "{} h ago", m / 60),
+        _ => trf!("há {} d", "{} d ago", m / 1440),
     }
 }
 
@@ -191,7 +192,9 @@ impl NewsState {
     }
 
     fn save(&mut self) {
-        self.msg = store::save_atomic(&self.path, &self.data).err().map(|e| format!("Falha ao salvar fontes: {e}"));
+        self.msg = store::save_atomic(&self.path, &self.data)
+            .err()
+            .map(|e| trf!("Falha ao salvar fontes: {e}", "Could not save the sources: {e}"));
     }
 
     fn fetch(&mut self, ctx: &egui::Context) {
@@ -265,11 +268,11 @@ impl NewsState {
             url.insert_str(0, "https://");
         }
         self.msg = if !is_web(&url) || !host(&url).contains('.') || url.contains(char::is_whitespace) {
-            Some("Endereço inválido.".into())
+            Some(tr!("Endereço inválido.", "Invalid address.").into())
         } else if self.data.feeds.iter().any(|f| f.url == url) {
-            Some("Essa fonte já está na lista.".into())
+            Some(tr!("Essa fonte já está na lista.", "This source is already on the list.").into())
         } else if self.data.feeds.len() >= MAX_FEEDS {
-            Some(format!("O limite é de {MAX_FEEDS} fontes."))
+            Some(trf!("O limite é de {MAX_FEEDS} fontes.", "The limit is {MAX_FEEDS} sources."))
         } else {
             self.data.feeds.push(Feed { name: String::new(), url, on: true });
             self.new_url.clear();
@@ -284,7 +287,7 @@ impl NewsState {
         let ctx = ui.ctx().clone();
         self.update(&ctx);
         let (mut toggle, mut remove) = (None, None);
-        theme::titled_card(ui, &p, "Fontes", |ui| {
+        theme::titled_card(ui, &p, tr!("Fontes", "Sources"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (i, f) in self.data.feeds.iter().enumerate() {
                     let r = ui.selectable_label(f.on, f.label()).on_hover_text(&f.url);
@@ -292,7 +295,7 @@ impl NewsState {
                         toggle = Some(i);
                     }
                     r.context_menu(|ui| {
-                        if ui.button("Remover").clicked() {
+                        if ui.button(tr!("Remover", "Remove")).clicked() {
                             remove = Some(i);
                             ui.close();
                         }
@@ -300,19 +303,30 @@ impl NewsState {
                 }
             });
             ui.horizontal(|ui| {
-                let hint = "Endereço de um feed RSS";
+                let hint = tr!("Endereço de um feed RSS", "Address of an RSS feed");
                 let r = ui.add(egui::TextEdit::singleline(&mut self.new_url).hint_text(hint).desired_width(280.0));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let ok = !self.new_url.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new("Adicionar")).clicked() || (enter && ok) {
+                if ui.add_enabled(ok, egui::Button::new(tr!("Adicionar", "Add"))).clicked() || (enter && ok) {
                     self.add_feed(&ctx);
                 }
-                if ui.add_enabled(self.rx.is_none(), egui::Button::new("Atualizar")).clicked() {
+                if ui.add_enabled(self.rx.is_none(), egui::Button::new(tr!("Atualizar", "Refresh"))).clicked() {
                     self.fetch(&ctx);
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Filtrar títulos…").desired_width(180.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text(tr!("Filtrar títulos…", "Filter headlines…"))
+                        .desired_width(180.0),
+                );
             });
-            theme::caption(ui, &p, "Clique numa fonte para ligar ou desligar; botão direito para remover.");
+            theme::caption(
+                ui,
+                &p,
+                tr!(
+                    "Clique numa fonte para ligar ou desligar; botão direito para remover.",
+                    "Click a source to turn it on or off; right-click to remove it."
+                ),
+            );
             for f in self.data.feeds.iter().filter(|f| f.on) {
                 if let Some(e) = self.errs.get(&f.url) {
                     ui.label(RichText::new(format!("{}: {e}", f.label())).small().color(p.danger));
@@ -339,7 +353,7 @@ impl NewsState {
         ui.add_space(6.0);
         let q = self.search.trim().to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            theme::titled_card(ui, &p, "Últimas notícias", |ui| {
+            theme::titled_card(ui, &p, tr!("Últimas notícias", "Latest news"), |ui| {
                 let now = cx.now.timestamp();
                 let mut n = 0;
                 for (src, i) in self.list.iter().filter(|(_, i)| q.is_empty() || i.title.to_lowercase().contains(&q)) {
@@ -356,20 +370,20 @@ impl NewsState {
 
     fn empty_text(&self) -> &'static str {
         if self.rx.is_some() {
-            "carregando…"
+            tr!("carregando…", "loading…")
         } else if !self.list.is_empty() {
-            "nada com esse filtro"
+            tr!("nada com esse filtro", "nothing matches this filter")
         } else if self.data.feeds.iter().any(|f| f.on) {
-            "sem notícias agora"
+            tr!("sem notícias agora", "no news now")
         } else {
-            "nenhuma fonte ligada"
+            tr!("nenhuma fonte ligada", "no source turned on")
         }
     }
 
     pub fn home_card(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
         self.update(ui.ctx());
-        theme::titled_card(ui, &p, "Notícias", |ui| {
+        theme::titled_card(ui, &p, tr!("Notícias", "News"), |ui| {
             for (src, i) in self.list.iter().take(4) {
                 headline(ui, &p, src, i, cx.now.timestamp(), 13.5);
             }
