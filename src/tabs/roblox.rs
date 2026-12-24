@@ -10,6 +10,7 @@ use eframe::egui::{self, RichText, Ui, vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,9 @@ const GOAL_REFRESH: Duration = Duration::from_secs(60);
 const HIDDEN_REFRESH: Duration = Duration::from_secs(600);
 const KEEP_HOURS: i64 = 7 * 24;
 const MAX_GAMES: usize = 20;
+const MAX_ACCOUNTS: usize = 12;
+/// Limited items come 100 per page; 20 pages (2000 items) covers all but the largest traders.
+const MAX_PAGES: usize = 20;
 /// 1 h of samples
 const HISTORY: usize = 240;
 const PEAK_DAYS: usize = 30;
@@ -29,6 +33,8 @@ const PEAK_DAYS: usize = 30;
 struct RobloxData {
     /// universe ids, in the user's order
     games: Vec<u64>,
+    /// Roblox user ids whose account value is tracked, in the user's order
+    accounts: Vec<u64>,
     /// most players seen on each day, by universe id
     peaks: HashMap<u64, BTreeMap<NaiveDate, u64>>,
     /// most players seen in each hour (unix time / 3600), by universe id
@@ -169,9 +175,169 @@ fn fetch(ids: &[u64]) -> Result<Vec<Game>, String> {
     Ok(games)
 }
 
+/// One row of Rolimons' itemdetails: name, acronym, then eight numbers (RAP, value, …).
+type ItemRow = (String, String, i64, i64, i64, i64, i64, i64, i64, i64);
+/// A collectibles page: (asset id, RAP) pairs and the cursor of the next page.
+type Page = (Vec<(u64, u64)>, Option<String>);
+
+/// Profile link (…/users/ID/…) or a bare id. Usernames are resolved over the network instead.
+fn parse_user_link(text: &str) -> Option<u64> {
+    let t = text.trim();
+    if let Some(i) = t.find("/users/") {
+        let rest = &t[i + "/users/".len()..];
+        return rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok();
+    }
+    t.parse().ok()
+}
+
+fn resolve_user(input: &str) -> Result<u64, String> {
+    if let Some(id) = parse_user_link(input) {
+        return Ok(id);
+    }
+    let name = input.trim();
+    if name.is_empty() {
+        return Err(tr!("digite um usuário", "type a username").into());
+    }
+    let body = serde_json::json!({ "usernames": [name], "excludeBannedUsers": false }).to_string();
+    let mut resp = crate::weather::http_agent(Duration::from_secs(20))
+        .post("https://users.roblox.com/v1/usernames/users")
+        .header("Content-Type", "application/json")
+        .send(body.as_bytes())
+        .map_err(|e| trf!("rede: {e}", "network: {e}"))?;
+    let json = resp
+        .body_mut()
+        .with_config()
+        .limit(1_000_000)
+        .lossy_utf8(true)
+        .read_to_string()
+        .map_err(|e| trf!("rede: {e}", "network: {e}"))?;
+    #[derive(Deserialize)]
+    struct U {
+        id: u64,
+    }
+    #[derive(Deserialize)]
+    struct A {
+        data: Vec<U>,
+    }
+    serde_json::from_str::<A>(&json)
+        .ok()
+        .and_then(|a| a.data.into_iter().next())
+        .map(|u| u.id)
+        .ok_or(tr!("usuário não encontrado", "user not found").into())
+}
+
+fn fetch_user_name(id: u64) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct U {
+        name: String,
+        display_name: Option<String>,
+    }
+    let u: U = serde_json::from_str(&http_get(&format!("https://users.roblox.com/v1/users/{id}")).ok()?).ok()?;
+    Some(u.display_name.filter(|s| !s.is_empty()).unwrap_or(u.name))
+}
+
+/// Rolimons' value table: asset id → its value, keeping only items that have one.
+fn parse_item_vals(json: &str) -> Result<HashMap<u64, u32>, String> {
+    #[derive(Deserialize)]
+    struct Dump {
+        items: HashMap<String, ItemRow>,
+    }
+    let d: Dump = serde_json::from_str(json)
+        .map_err(|_| tr!("resposta inesperada do Rolimons", "unexpected response from Rolimons"))?;
+    Ok(d.items
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.parse().ok()?, u32::try_from(v.3).ok()?)))
+        .filter(|&(_, v)| v > 0)
+        .collect())
+}
+
+fn fetch_item_vals() -> Result<HashMap<u64, u32>, String> {
+    parse_item_vals(&http_get("https://api.rolimons.com/items/v1/itemdetails")?)
+}
+
+/// (asset id, RAP) of one collectibles page, plus the cursor of the next page.
+fn parse_collectibles(json: &str) -> Result<Page, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Item {
+        asset_id: u64,
+        #[serde(default)]
+        recent_average_price: Option<u64>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct A {
+        data: Vec<Item>,
+        #[serde(default)]
+        next_page_cursor: Option<String>,
+    }
+    let a: A = serde_json::from_str(json)
+        .map_err(|_| tr!("resposta inesperada do Roblox", "unexpected response from Roblox"))?;
+    let items = a.data.into_iter().map(|i| (i.asset_id, i.recent_average_price.unwrap_or(0))).collect();
+    Ok((items, a.next_page_cursor.filter(|s| !s.is_empty())))
+}
+
+/// (RAP total, Rolimons value total): the value falls back to each item's RAP when Rolimons has none.
+fn totals(pairs: &[(u64, u64)], vals: &HashMap<u64, u32>) -> (u64, u64) {
+    pairs
+        .iter()
+        .fold((0, 0), |(rap, value), &(asset, r)| (rap + r, value + vals.get(&asset).map_or(r, |v| u64::from(*v))))
+}
+
+fn fetch_account(id: u64, vals: &HashMap<u64, u32>) -> Result<Account, String> {
+    let mut cursor: Option<String> = None;
+    let (mut rap, mut value, mut items) = (0u64, 0u64, 0usize);
+    for _ in 0..MAX_PAGES {
+        let base = format!("https://inventory.roblox.com/v1/users/{id}/assets/collectibles?limit=100&sortOrder=Asc");
+        let url = match &cursor {
+            Some(c) => format!("{base}&cursor={c}"),
+            None => base,
+        };
+        let json = http_get(&url).map_err(|e| {
+            if e.contains("403") { tr!("inventário privado", "inventory is private").into() } else { e }
+        })?;
+        let (pairs, next) = parse_collectibles(&json)?;
+        let (r, v) = totals(&pairs, vals);
+        rap += r;
+        value += v;
+        items += pairs.len();
+        match next {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+    }
+    let name = fetch_user_name(id).unwrap_or_else(|| id.to_string());
+    Ok(Account { id, name, rap, value, items })
+}
+
+fn load_account(id: u64, have: Option<Arc<HashMap<u64, u32>>>) -> Result<(Account, Arc<HashMap<u64, u32>>), String> {
+    let vals = match have {
+        Some(v) => v,
+        None => Arc::new(fetch_item_vals()?),
+    };
+    let acc = fetch_account(id, &vals)?;
+    Ok((acc, vals))
+}
+
 enum Answer {
     Added(Result<u64, String>),
     Games(Result<Vec<Game>, String>),
+    AccAdded(Result<u64, String>),
+    /// a computed account, plus the Rolimons value table the worker used (cached on return)
+    Account(Result<(Account, Arc<HashMap<u64, u32>>), String>),
+}
+
+/// An account's worth, worked out from its Roblox inventory and Rolimons' value table.
+#[derive(Clone, Debug)]
+struct Account {
+    id: u64,
+    name: String,
+    /// sum of Roblox's recent average price
+    rap: u64,
+    /// sum of Rolimons values (its value, or the item's RAP where Rolimons has none)
+    value: u64,
+    items: usize,
 }
 
 pub struct RobloxState {
@@ -193,6 +359,13 @@ pub struct RobloxState {
     sparse: bool,
     chart_hours: i64,
     chart_relative: bool,
+    // accounts (Rolimons value)
+    accounts: HashMap<u64, Account>,
+    item_vals: Option<Arc<HashMap<u64, u32>>>,
+    acc_queue: VecDeque<u64>,
+    acc_rx: Option<Receiver<Answer>>,
+    acc_link: String,
+    acc_msg: Option<String>,
 }
 
 /// Local hour of the day with most players on average, once there is about a day of data.
@@ -214,9 +387,17 @@ impl RobloxState {
     pub fn load(path: PathBuf) -> (Self, Option<String>) {
         let mut l = store::load_or_default::<RobloxData>(&path);
         l.value.games.truncate(MAX_GAMES);
+        l.value.accounts.truncate(MAX_ACCOUNTS);
+        let acc_queue = l.value.accounts.iter().copied().collect();
         let s = Self {
             data: l.value,
             path,
+            accounts: HashMap::new(),
+            item_vals: None,
+            acc_queue,
+            acc_rx: None,
+            acc_link: String::new(),
+            acc_msg: None,
             got: HashMap::new(),
             delta: HashMap::new(),
             got_at: None,
@@ -252,14 +433,38 @@ impl RobloxState {
             .map(|e| trf!("Falha ao salvar jogos: {e}", "Could not save the games: {e}"));
     }
 
-    fn ask(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Answer + Send + 'static) {
+    fn spawn(ctx: &egui::Context, job: impl FnOnce() -> Answer + Send + 'static) -> Option<Receiver<Answer>> {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("roblox".into()).spawn(move || {
             let _ = tx.send(job());
             ctx.request_repaint();
         });
-        self.rx = spawned.is_ok().then_some(rx);
+        spawned.is_ok().then_some(rx)
+    }
+
+    fn ask(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Answer + Send + 'static) {
+        self.rx = Self::spawn(ctx, job);
+    }
+
+    /// One account request at a time: collect a reply, then start the next queued id.
+    fn pump_accounts(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.acc_rx {
+            match rx.try_recv() {
+                Ok(a) => {
+                    self.acc_rx = None;
+                    self.receive(a);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.acc_rx = None,
+            }
+        }
+        if self.acc_rx.is_none()
+            && let Some(id) = self.acc_queue.pop_front()
+        {
+            let have = self.item_vals.clone();
+            self.acc_rx = Self::spawn(ctx, move || Answer::Account(load_account(id, have)));
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, every: Duration) {
@@ -273,6 +478,7 @@ impl RobloxState {
                 Err(TryRecvError::Disconnected) => self.rx = None,
             }
         }
+        self.pump_accounts(ctx);
         if self.data.games.is_empty() {
             return;
         }
@@ -339,6 +545,24 @@ impl RobloxState {
             }
             // the numbers from before stay
             Answer::Games(Err(e)) => self.net_err = Some(e),
+            Answer::AccAdded(Ok(id)) => {
+                if self.data.accounts.contains(&id) {
+                    self.acc_msg = Some(tr!("Essa conta já está na lista.", "This account is already listed.").into());
+                } else {
+                    self.data.accounts.push(id);
+                    self.acc_link.clear();
+                    self.save();
+                    self.acc_queue.push_back(id);
+                }
+            }
+            Answer::AccAdded(Err(e)) => {
+                self.acc_msg = Some(trf!("Não consegui adicionar: {e}", "Could not add it: {e}"))
+            }
+            Answer::Account(Ok((acc, vals))) => {
+                self.item_vals = Some(vals);
+                self.accounts.insert(acc.id, acc);
+            }
+            Answer::Account(Err(e)) => self.acc_msg = Some(trf!("Conta: {e}", "Account: {e}")),
         }
     }
 
@@ -393,6 +617,7 @@ impl RobloxState {
         ui.add_space(6.0);
         let (mut remove, mut goal) = (None, None);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.accounts_ui(ui, &p, &ctx);
             self.compare(ui, &p, cx.now);
             let n = ((ui.available_width() / 420.0) as usize).clamp(1, 3);
             ui.columns(n, |cols| {
@@ -492,6 +717,111 @@ impl RobloxState {
             self.data.told.remove(&id);
             self.save();
         }
+    }
+
+    /// Account value via Rolimons: add an account, see its RAP and Rolimons value, refresh or remove it.
+    fn accounts_ui(&mut self, ui: &mut Ui, p: &Palette, ctx: &egui::Context) {
+        let busy = self.acc_rx.is_some() || !self.acc_queue.is_empty();
+        theme::titled_card(ui, p, tr!("Valor de contas (Rolimons)", "Account value (Rolimons)"), |ui| {
+            ui.horizontal(|ui| {
+                let hint = tr!("Usuário, id ou link do perfil", "Username, id or profile link");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.acc_link).hint_text(hint).desired_width(300.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let ok = !self.acc_link.trim().is_empty() && self.acc_rx.is_none();
+                if ui.add_enabled(ok, egui::Button::new(tr!("Adicionar", "Add"))).clicked() || (enter && ok) {
+                    if self.data.accounts.len() >= MAX_ACCOUNTS {
+                        self.acc_msg =
+                            Some(trf!("O limite é de {MAX_ACCOUNTS} contas.", "The limit is {MAX_ACCOUNTS} accounts."));
+                    } else {
+                        let input = self.acc_link.clone();
+                        self.acc_rx = Self::spawn(ctx, move || Answer::AccAdded(resolve_user(&input)));
+                        self.acc_msg = None;
+                    }
+                }
+                if busy {
+                    ui.spinner();
+                }
+            });
+            theme::caption(
+                ui,
+                p,
+                tr!(
+                    "Soma dos itens limitados do inventário público, cruzada com os valores do Rolimons. O RAP vem do Roblox; o valor, do Rolimons (ou o RAP do item, quando o Rolimons não tem). Inventário privado não dá para somar.",
+                    "Sum of the public inventory's limited items, matched with Rolimons values. RAP is from Roblox; the value from Rolimons (or the item's RAP when Rolimons has none). A private inventory cannot be summed."
+                ),
+            );
+            if let Some(e) = &self.acc_msg {
+                ui.label(RichText::new(e).small().color(p.danger));
+            }
+        });
+        ui.add_space(6.0);
+        let (mut remove, mut refresh, mut open) = (None, None, None);
+        let ids = self.data.accounts.clone();
+        let n = ((ui.available_width() / 300.0) as usize).clamp(1, 3);
+        ui.columns(n, |cols| {
+            for (i, id) in ids.iter().enumerate() {
+                let ui = &mut cols[i % n];
+                let acc = self.accounts.get(id);
+                theme::card(ui, p, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::icon_button(ui, p, Icon::Trash, true)
+                                .on_hover_text(tr!("Tirar da lista", "Remove from the list"))
+                                .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                            let title = acc.map_or_else(|| trf!("Conta {id}", "Account {id}"), |a| a.name.clone());
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+                            });
+                        });
+                    });
+                    match acc {
+                        Some(a) => {
+                            ui.label(theme::big(count(Some(a.value)), 28.0, p.text));
+                            theme::caption(ui, p, tr!("valor Rolimons, em Robux", "Rolimons value, in Robux"));
+                            ui.columns(2, |c| {
+                                for (ui, (name, v)) in c.iter_mut().zip([
+                                    ("RAP".to_string(), count(Some(a.rap))),
+                                    (tr!("Limitados", "Limiteds").to_string(), count(Some(a.items as u64))),
+                                ]) {
+                                    theme::caption(ui, p, name);
+                                    ui.label(v);
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.button(tr!("Atualizar", "Refresh")).clicked() {
+                                    refresh = Some(*id);
+                                }
+                                if ui.button(tr!("Abrir no Rolimons", "Open in Rolimons")).clicked() {
+                                    open = Some(*id);
+                                }
+                            });
+                        }
+                        None => theme::caption(
+                            ui,
+                            p,
+                            if busy { tr!("calculando…", "working…") } else { tr!("sem dados", "no data") },
+                        ),
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        });
+        if let Some(i) = remove {
+            let id = self.data.accounts.remove(i);
+            self.accounts.remove(&id);
+            self.acc_queue.retain(|q| *q != id);
+            self.save();
+        }
+        if let Some(id) = refresh.filter(|id| !self.acc_queue.contains(id)) {
+            self.acc_queue.push_back(id);
+        }
+        if let Some(id) = open {
+            let _ = open::that_detached(format!("https://www.rolimons.com/player/{id}"));
+        }
+        ui.add_space(4.0);
     }
 
     /// Players by hour, one line per game.
@@ -718,6 +1048,44 @@ mod tests {
         let v = parse_votes(r#"{"data":[{"id":1,"upVotes":3,"downVotes":1},{"id":2,"upVotes":0,"downVotes":0}]}"#);
         assert_eq!(v, HashMap::from([(1, 75.0)]));
         assert!(parse_votes("x").is_empty());
+    }
+
+    #[test]
+    fn account_math() {
+        assert_eq!(parse_user_link("https://www.roblox.com/users/156/profile"), Some(156));
+        assert_eq!(parse_user_link(" 156 "), Some(156));
+        assert_eq!(parse_user_link("builderman"), None); // a name needs the network
+
+        let vals = parse_item_vals(
+            r#"{"items":{"1029025":["Fedora","CF",488236,480000,0,0,0,0,0,0],
+                "1031429":["Domino","DC",5726071,24000000,0,0,0,0,0,0],
+                "9999":["NoValue","",100,-1,0,0,0,0,0,0]}}"#,
+        )
+        .expect("vals");
+        assert_eq!((vals.get(&1029025), vals.get(&1031429), vals.get(&9999)), (Some(&480000), Some(&24000000), None));
+
+        let page = r#"{"nextPageCursor":"abc","data":[
+            {"userAssetId":1,"assetId":1029025,"recentAveragePrice":490000},
+            {"userAssetId":2,"assetId":9999,"recentAveragePrice":120},
+            {"userAssetId":3,"assetId":55,"recentAveragePrice":null}]}"#;
+        let (pairs, cursor) = parse_collectibles(page).expect("page");
+        assert_eq!((pairs.len(), cursor.as_deref()), (3, Some("abc")));
+        // RAP sums Roblox prices; value takes Rolimons (480000) where it has one, else the item's RAP
+        // (120 for asset 9999; asset 55 has no price, so 0).
+        assert_eq!(totals(&pairs, &vals), (490120, 480120));
+        assert_eq!(parse_collectibles(r#"{"data":[]}"#).expect("empty"), (vec![], None));
+    }
+
+    #[test]
+    #[ignore = "real network"]
+    fn real_account() {
+        let id = resolve_user("builderman").expect("resolve");
+        assert_eq!(id, 156);
+        let vals = fetch_item_vals().expect("vals");
+        assert!(vals.len() > 500);
+        let acc = fetch_account(id, &vals).expect("account");
+        println!("{} rap={} value={} items={}", acc.name, acc.rap, acc.value, acc.items);
+        assert!(acc.items > 0 && acc.value > 0);
     }
 
     #[test]
