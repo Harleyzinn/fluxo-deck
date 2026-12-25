@@ -850,7 +850,8 @@ impl RobloxState {
             });
             ui.add_space(6.0);
         }
-        let (mut remove, mut refresh, mut open): (Option<u64>, Option<u64>, Option<u64>) = (None, None, None);
+        let (mut remove, mut refresh, mut open, mut profile): (Option<u64>, Option<u64>, Option<u64>, Option<u64>) =
+            (None, None, None, None);
         // show the richest first; accounts still loading fall to the end
         let mut ids = self.data.accounts.clone();
         ids.sort_by(|a, b| {
@@ -901,6 +902,9 @@ impl RobloxState {
                                 if ui.button(tr!("Abrir no Rolimons", "Open in Rolimons")).clicked() {
                                     open = Some(*id);
                                 }
+                                if ui.button(tr!("Abrir perfil", "Open profile")).clicked() {
+                                    profile = Some(*id);
+                                }
                             });
                         }
                         None => theme::caption(
@@ -924,6 +928,9 @@ impl RobloxState {
         }
         if let Some(id) = open {
             let _ = open::that_detached(format!("https://www.rolimons.com/player/{id}"));
+        }
+        if let Some(id) = profile {
+            let _ = open::that_detached(format!("https://www.roblox.com/users/{id}/profile"));
         }
         ui.add_space(4.0);
     }

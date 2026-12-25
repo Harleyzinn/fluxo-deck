@@ -543,13 +543,19 @@ impl HackingState {
         });
         ui.add_space(6.0);
         let bytes = self.text.as_bytes();
-        let rows: [(&str, String); 8] = [
+        let rows: [(&str, String); 14] = [
             ("Base64", base64::engine::general_purpose::STANDARD.encode(bytes)),
             (tr!("Base64 decodificado", "Base64 decoded"), from_base64(&self.text)),
+            ("Base32", base32_encode(bytes)),
+            (tr!("Base32 decodificado", "Base32 decoded"), from_base32(&self.text)),
             ("Hex", hex_encode(bytes)),
             (tr!("Hex decodificado", "Hex decoded"), hex_decode(&self.text)),
+            (tr!("Binário", "Binary"), to_binary(bytes)),
+            (tr!("Binário decodificado", "Binary decoded"), from_binary(&self.text)),
             ("ROT13", rot13(&self.text)),
             (tr!("URL codificado", "URL encoded"), url_encode(bytes)),
+            (tr!("JWT decodificado", "JWT decoded"), jwt_decode(&self.text)),
+            (tr!("Cara de hash", "Looks like hash"), hash_id(&self.text)),
             ("SHA-1", sha1_hex(bytes)),
             ("SHA-256", sha256_hex(bytes)),
         ];
@@ -834,6 +840,109 @@ fn url_encode(bytes: &[u8]) -> String {
     out
 }
 
+const B32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+fn base32_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    let mut bits = 0u32;
+    let mut nbits = 0u32;
+    for &byte in data {
+        bits = (bits << 8) | byte as u32;
+        nbits += 8;
+        while nbits >= 5 {
+            nbits -= 5;
+            out.push(B32[((bits >> nbits) & 31) as usize] as char);
+        }
+    }
+    if nbits > 0 {
+        out.push(B32[((bits << (5 - nbits)) & 31) as usize] as char);
+    }
+    while !out.len().is_multiple_of(8) {
+        out.push('=');
+    }
+    out
+}
+
+fn from_base32(s: &str) -> String {
+    let val = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a') as u32),
+            b'2'..=b'7' => Some((c - b'2') as u32 + 26),
+            _ => None,
+        }
+    };
+    let mut bits = 0u32;
+    let mut nbits = 0u32;
+    let mut out = Vec::new();
+    for c in s.bytes().filter(|&c| c != b'=' && !c.is_ascii_whitespace()) {
+        let Some(v) = val(c) else {
+            return String::new();
+        };
+        bits = (bits << 5) | v;
+        nbits += 5;
+        if nbits >= 8 {
+            nbits -= 8;
+            out.push((bits >> nbits) as u8);
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn to_binary(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:08b}")).collect::<Vec<_>>().join(" ")
+}
+
+fn from_binary(s: &str) -> String {
+    let clean: Vec<u8> = s.bytes().filter(|&c| c == b'0' || c == b'1').collect();
+    if clean.is_empty() || !clean.len().is_multiple_of(8) {
+        return String::new();
+    }
+    let (groups, _) = clean.as_chunks::<8>();
+    let bytes: Vec<u8> = groups.iter().map(|g| g.iter().fold(0u8, |acc, &c| (acc << 1) | (c - b'0'))).collect();
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+/// Decode the header and payload of a JWT (not verifying the signature), or "" if it is not one.
+fn jwt_decode(s: &str) -> String {
+    let parts: Vec<&str> = s.trim().split('.').collect();
+    if parts.len() != 3 {
+        return String::new();
+    }
+    let seg = |p: &str| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(p)
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    };
+    match (seg(parts[0]), seg(parts[1])) {
+        (Some(h), Some(p)) if !h.is_empty() && !p.is_empty() => {
+            trf!("cabeçalho: {h}\npayload: {p}", "header: {h}\npayload: {p}")
+        }
+        _ => String::new(),
+    }
+}
+
+/// Guess the algorithm behind an all-hex digest from its length, or "" if it does not look like one.
+fn hash_id(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 60 && (t.starts_with("$2a$") || t.starts_with("$2b$") || t.starts_with("$2y$")) {
+        return "bcrypt".into();
+    }
+    if t.is_empty() || !t.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return String::new();
+    }
+    match t.len() {
+        32 => tr!("MD5 ou NTLM (32 hex)", "MD5 or NTLM (32 hex)").into(),
+        40 => "SHA-1 (40 hex)".into(),
+        56 => "SHA-224 (56 hex)".into(),
+        64 => "SHA-256 (64 hex)".into(),
+        96 => "SHA-384 (96 hex)".into(),
+        128 => "SHA-512 (128 hex)".into(),
+        _ => String::new(),
+    }
+}
+
 /// SHA-1 of `data` as lowercase hex. Used only for the HIBP k-anonymity lookup, not to protect secrets.
 fn sha1_hex(data: &[u8]) -> String {
     let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
@@ -919,6 +1028,27 @@ mod tests {
             sha1_hex(b"The quick brown fox jumps over the lazy dog"),
             "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12"
         );
+    }
+
+    #[test]
+    fn more_ctf_transforms() {
+        // base32 against the RFC 4648 vector, and round trips for base32 and binary
+        assert_eq!(base32_encode(b"foobar"), "MZXW6YTBOI======");
+        let s = "Olá, CTF! 42";
+        assert_eq!(from_base32(&base32_encode(s.as_bytes())), s);
+        assert_eq!(to_binary(b"A"), "01000001");
+        assert_eq!(from_binary(&to_binary(s.as_bytes())), s);
+        assert_eq!(from_binary("0100000"), ""); // not a whole byte
+        assert_eq!(from_base32("1189"), ""); // 1,8,9 are not base32
+        // jwt: {"alg":"HS256","typ":"JWT"} . {"sub":"1"} . sig
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.abc";
+        assert!(jwt_decode(jwt).contains("HS256") && jwt_decode(jwt).contains("sub"));
+        assert_eq!(jwt_decode("not.a"), "");
+        assert_eq!(jwt_decode("plain text"), "");
+        // hash identifier
+        assert!(hash_id("d41d8cd98f00b204e9800998ecf8427e").contains("MD5"));
+        assert_eq!(hash_id("a9993e364706816aba3e25717850c26c9cd0d89d"), "SHA-1 (40 hex)");
+        assert_eq!(hash_id("not hex"), "");
     }
 
     #[test]
