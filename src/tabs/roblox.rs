@@ -43,6 +43,8 @@ struct RobloxData {
     goals: HashMap<u64, u64>,
     /// last day each goal was announced
     told: HashMap<u64, NaiveDate>,
+    /// summed portfolio value over time (unix seconds, total in Robux), newest last
+    portfolio: VecDeque<(i64, u64)>,
 }
 
 impl RobloxData {
@@ -465,6 +467,22 @@ impl RobloxState {
             .map(|e| trf!("Falha ao salvar jogos: {e}", "Could not save the games: {e}"));
     }
 
+    /// Append a portfolio reading when the total changed (or an hour passed), capped so it never grows unbounded.
+    fn push_portfolio(&mut self, total: u64) {
+        let now = chrono::Local::now().timestamp();
+        let record = match self.data.portfolio.back() {
+            None => true,
+            Some(&(t, v)) => v != total || now - t >= 3600,
+        };
+        if record {
+            self.data.portfolio.push_back((now, total));
+            while self.data.portfolio.len() > 1000 {
+                self.data.portfolio.pop_front();
+            }
+            self.save();
+        }
+    }
+
     fn spawn(ctx: &egui::Context, job: impl FnOnce() -> Answer + Send + 'static) -> Option<Receiver<Answer>> {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
@@ -834,6 +852,7 @@ impl RobloxState {
             let (tv, trap, ti) =
                 loaded.iter().fold((0u64, 0u64, 0usize), |(v, r, i), a| (v + a.value, r + a.rap, i + a.items));
             let count_n = loaded.len();
+            let all_loaded = count_n == self.data.accounts.len();
             theme::titled_card(ui, p, tr!("Total do portfólio", "Portfolio total"), |ui| {
                 ui.label(theme::big(count(Some(tv)), 30.0, p.text));
                 theme::caption(ui, p, tr!("valor Rolimons somado, em Robux", "total Rolimons value, in Robux"));
@@ -849,6 +868,40 @@ impl RobloxState {
                 });
             });
             ui.add_space(6.0);
+            // keep a value-over-time trail once every account has a number
+            if all_loaded && tv > 0 {
+                self.push_portfolio(tv);
+            }
+            if self.data.portfolio.len() >= 2 {
+                use egui_plot::{Line, Plot, PlotPoints};
+                theme::titled_card(ui, p, tr!("Histórico do portfólio", "Portfolio history"), |ui| {
+                    let first = self.data.portfolio.front().map_or(0, |x| x.0);
+                    let pts: Vec<[f64; 2]> =
+                        self.data.portfolio.iter().map(|&(t, v)| [(t - first) as f64 / 86400.0, v as f64]).collect();
+                    Plot::new("rbx_portfolio")
+                        .height(150.0)
+                        .allow_drag(false)
+                        .allow_zoom(false)
+                        .allow_scroll(false)
+                        .show_axes([false, true])
+                        .y_axis_formatter(|m, _| theme::thousands(&format!("{:.0}", m.value.max(0.0))))
+                        .show(ui, |plot| {
+                            plot.line(
+                                Line::new(tr!("valor", "value"), PlotPoints::from(pts)).color(p.accent).width(2.0),
+                            );
+                        });
+                    theme::caption(
+                        ui,
+                        p,
+                        trf!(
+                            "{} leituras, uma por mudança de valor (em dias)",
+                            "{} readings, one per value change (in days)",
+                            self.data.portfolio.len()
+                        ),
+                    );
+                });
+                ui.add_space(6.0);
+            }
         }
         let (mut remove, mut refresh, mut open, mut profile): (Option<u64>, Option<u64>, Option<u64>, Option<u64>) =
             (None, None, None, None);

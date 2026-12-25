@@ -543,16 +543,21 @@ impl HackingState {
         });
         ui.add_space(6.0);
         let bytes = self.text.as_bytes();
-        let rows: [(&str, String); 14] = [
+        let rows: [(&str, String); 19] = [
             ("Base64", base64::engine::general_purpose::STANDARD.encode(bytes)),
             (tr!("Base64 decodificado", "Base64 decoded"), from_base64(&self.text)),
             ("Base32", base32_encode(bytes)),
             (tr!("Base32 decodificado", "Base32 decoded"), from_base32(&self.text)),
+            ("Base58", base58_encode(bytes)),
+            (tr!("Base58 decodificado", "Base58 decoded"), from_base58(&self.text)),
             ("Hex", hex_encode(bytes)),
             (tr!("Hex decodificado", "Hex decoded"), hex_decode(&self.text)),
             (tr!("Binário", "Binary"), to_binary(bytes)),
             (tr!("Binário decodificado", "Binary decoded"), from_binary(&self.text)),
+            ("Morse", to_morse(&self.text)),
+            (tr!("Morse decodificado", "Morse decoded"), from_morse(&self.text)),
             ("ROT13", rot13(&self.text)),
+            ("Atbash", atbash(&self.text)),
             (tr!("URL codificado", "URL encoded"), url_encode(bytes)),
             (tr!("JWT decodificado", "JWT decoded"), jwt_decode(&self.text)),
             (tr!("Cara de hash", "Looks like hash"), hash_id(&self.text)),
@@ -889,6 +894,141 @@ fn from_base32(s: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+const B58: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+fn base58_encode(data: &[u8]) -> String {
+    if data.is_empty() {
+        return String::new();
+    }
+    let zeros = data.iter().take_while(|&&b| b == 0).count();
+    let mut digits: Vec<u8> = Vec::new(); // base-58 digits, least significant first
+    for &byte in data {
+        let mut carry = byte as u32;
+        for d in digits.iter_mut() {
+            carry += (*d as u32) << 8;
+            *d = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut out = String::new();
+    for _ in 0..zeros {
+        out.push('1');
+    }
+    out.extend(digits.iter().rev().map(|&d| B58[d as usize] as char));
+    out
+}
+
+fn from_base58(s: &str) -> String {
+    let s = s.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let zeros = s.bytes().take_while(|&b| b == b'1').count();
+    let mut bytes: Vec<u8> = Vec::new(); // result, least significant first
+    for c in s.bytes() {
+        let Some(pos) = B58.iter().position(|&x| x == c) else {
+            return String::new();
+        };
+        let mut carry = pos as u32;
+        for b in bytes.iter_mut() {
+            carry += (*b as u32) * 58;
+            *b = (carry & 0xff) as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.push((carry & 0xff) as u8);
+            carry >>= 8;
+        }
+    }
+    let mut out = vec![0u8; zeros];
+    out.extend(bytes.iter().rev());
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Atbash: mirror each letter (a<->z, A<->Z); it is its own inverse.
+fn atbash(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'a'..='z' => (b'z' - (c as u8 - b'a')) as char,
+            'A'..='Z' => (b'Z' - (c as u8 - b'A')) as char,
+            _ => c,
+        })
+        .collect()
+}
+
+const MORSE: &[(char, &str)] = &[
+    ('A', ".-"),
+    ('B', "-..."),
+    ('C', "-.-."),
+    ('D', "-.."),
+    ('E', "."),
+    ('F', "..-."),
+    ('G', "--."),
+    ('H', "...."),
+    ('I', ".."),
+    ('J', ".---"),
+    ('K', "-.-"),
+    ('L', ".-.."),
+    ('M', "--"),
+    ('N', "-."),
+    ('O', "---"),
+    ('P', ".--."),
+    ('Q', "--.-"),
+    ('R', ".-."),
+    ('S', "..."),
+    ('T', "-"),
+    ('U', "..-"),
+    ('V', "...-"),
+    ('W', ".--"),
+    ('X', "-..-"),
+    ('Y', "-.--"),
+    ('Z', "--.."),
+    ('0', "-----"),
+    ('1', ".----"),
+    ('2', "..---"),
+    ('3', "...--"),
+    ('4', "....-"),
+    ('5', "....."),
+    ('6', "-...."),
+    ('7', "--..."),
+    ('8', "---.."),
+    ('9', "----."),
+    ('.', ".-.-.-"),
+    (',', "--..--"),
+    ('?', "..--.."),
+    ('/', "-..-."),
+    ('@', ".--.-."),
+    ('-', "-....-"),
+];
+
+fn to_morse(s: &str) -> String {
+    s.to_uppercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some("/".to_string()),
+            _ => MORSE.iter().find(|(k, _)| *k == c).map(|(_, m)| (*m).to_string()),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn from_morse(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() || !t.chars().all(|c| matches!(c, '.' | '-' | '/' | ' ' | '\n' | '\t' | '\r')) {
+        return String::new();
+    }
+    t.split_whitespace()
+        .map(|tok| match tok {
+            "/" => ' ',
+            _ => MORSE.iter().find(|(_, m)| *m == tok).map_or('?', |(k, _)| *k),
+        })
+        .collect()
+}
+
 fn to_binary(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:08b}")).collect::<Vec<_>>().join(" ")
 }
@@ -1028,6 +1168,24 @@ mod tests {
             sha1_hex(b"The quick brown fox jumps over the lazy dog"),
             "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12"
         );
+    }
+
+    #[test]
+    fn cipher_transforms() {
+        // base58 against a known vector ("hello world" in Bitcoin base58) and a round trip
+        assert_eq!(base58_encode(b"hello world"), "StV1DL6CwTryKyV");
+        let s = "Olá, CTF! 42";
+        assert_eq!(from_base58(&base58_encode(s.as_bytes())), s);
+        assert_eq!(from_base58("0OIl"), ""); // characters not in the base58 alphabet
+        assert_eq!(base58_encode(&[0, 0, 5]), "116"); // leading zeros become '1'
+        // atbash is its own inverse
+        assert_eq!(atbash("abcXYZ"), "zyxCBA");
+        assert_eq!(atbash(&atbash(s)), s);
+        // morse round trip (letters/digits/space, case folds to upper)
+        assert_eq!(to_morse("SOS"), "... --- ...");
+        assert_eq!(from_morse("... --- ..."), "SOS");
+        assert_eq!(from_morse(&to_morse("HELLO WORLD 42")), "HELLO WORLD 42");
+        assert_eq!(from_morse("hello"), ""); // not morse
     }
 
     #[test]
