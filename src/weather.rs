@@ -34,6 +34,13 @@ pub fn http_get(url: &str) -> Result<String, String> {
         .map_err(|e| trf!("rede: {e}", "network: {e}"))
 }
 
+/// Blocking GET that returns the raw bytes (for images), with a timeout and a 10 MB cap.
+pub fn http_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let mut resp =
+        http_agent(Duration::from_secs(20)).get(url).call().map_err(|e| trf!("rede: {e}", "network: {e}"))?;
+    resp.body_mut().with_config().limit(10_000_000).read_to_vec().map_err(|e| trf!("rede: {e}", "network: {e}"))
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Place {
     pub name: String,

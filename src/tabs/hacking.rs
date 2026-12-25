@@ -10,6 +10,7 @@ use crate::weather::http_get;
 use base64::Engine;
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -83,6 +84,7 @@ pub struct HackingState {
     ports: Vec<Port>,
     scanned: Option<String>,
     port_msg: Option<String>,
+    port_spec: String,
     pw: String,
     pw_show: bool,
     gen_len: usize,
@@ -96,6 +98,9 @@ pub struct HackingState {
     lk_mac: String,
     mac_job: Option<Receiver<Result<String, String>>>,
     mac_res: Option<Result<String, String>>,
+    wh_dom: String,
+    wh_job: Option<Receiver<Result<String, String>>>,
+    wh_res: Option<Result<String, String>>,
 }
 
 impl HackingState {
@@ -109,6 +114,7 @@ impl HackingState {
             ports: Vec::new(),
             scanned: None,
             port_msg: None,
+            port_spec: String::new(),
             pw: String::new(),
             pw_show: false,
             gen_len: 16,
@@ -122,6 +128,9 @@ impl HackingState {
             lk_mac: String::new(),
             mac_job: None,
             mac_res: None,
+            wh_dom: String::new(),
+            wh_job: None,
+            wh_res: None,
         };
         (s, l.warning)
     }
@@ -160,10 +169,21 @@ impl HackingState {
         if host.is_empty() || self.port_job.is_some() {
             return;
         }
+        let ports = match parse_ports(&self.port_spec) {
+            Some(p) => p,
+            None if self.port_spec.trim().is_empty() => COMMON.iter().map(|(n, _)| *n).collect(),
+            None => {
+                self.port_msg = Some(
+                    tr!("Portas inválidas (use 80, 443 ou 3000-3010).", "Invalid ports (use 80, 443 or 3000-3010).")
+                        .into(),
+                );
+                return;
+            }
+        };
         self.port_msg = None;
         self.ports.clear();
         self.scanned = Some(host.clone());
-        self.port_job = Some(scan_ports(host));
+        self.port_job = Some(scan_ports(host, ports));
     }
 
     fn poll_ports(&mut self) {
@@ -209,12 +229,20 @@ impl HackingState {
                     ui.add(egui::Spinner::new());
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                theme::caption(ui, p, tr!("Portas", "Ports"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.port_spec)
+                        .hint_text(tr!("comuns · ou 80,443 · ou 3000-3010", "common · or 80,443 · or 3000-3010"))
+                        .desired_width(220.0),
+                );
+            });
             theme::caption(
                 ui,
                 p,
                 tr!(
-                    "Veja quais portas conhecidas estão abertas num aparelho. Use só na sua própria rede. Aberto não quer dizer vulnerável — serve para você saber o que está exposto e fechar o que não usa.",
-                    "See which well-known ports are open on a device. Use it only on your own network. Open does not mean vulnerable — it is so you know what is exposed and can close what you do not use."
+                    "Veja quais portas estão abertas num aparelho (as conhecidas, ou as que você digitar). Use só na sua própria rede. Aberto não quer dizer vulnerável — serve para você saber o que está exposto e fechar o que não usa.",
+                    "See which ports are open on a device (the well-known ones, or the ones you type). Use it only on your own network. Open does not mean vulnerable — it is so you know what is exposed and can close what you do not use."
                 ),
             );
         });
@@ -271,7 +299,13 @@ impl HackingState {
             self.mac_res = Some(r);
             self.mac_job = None;
         }
-        if self.dns_job.is_some() || self.mac_job.is_some() {
+        if let Some(rx) = &self.wh_job
+            && let Ok(r) = rx.try_recv()
+        {
+            self.wh_res = Some(r);
+            self.wh_job = None;
+        }
+        if self.dns_job.is_some() || self.mac_job.is_some() || self.wh_job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         theme::titled_card(ui, p, tr!("DNS — resolver host", "DNS — resolve host"), |ui| {
@@ -350,6 +384,46 @@ impl HackingState {
                     "Queries the macvendors.com registry with the prefix only (the first 3 bytes)."
                 ),
             );
+        });
+        ui.add_space(6.0);
+        theme::titled_card(ui, p, tr!("WHOIS de domínio", "Domain WHOIS"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.wh_dom)
+                        .hint_text(tr!("domínio (ex: roblox.com)", "domain (e.g. roblox.com)"))
+                        .desired_width(220.0),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let ok = self.wh_dom.contains('.') && self.wh_job.is_none();
+                if ui.add_enabled(ok, egui::Button::new(tr!("Consultar", "Look up"))).clicked() || (enter && ok) {
+                    let dom = self.wh_dom.trim().to_string();
+                    self.wh_res = None;
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(whois(&dom));
+                        ctx.request_repaint();
+                    });
+                    self.wh_job = Some(rx);
+                }
+                if self.wh_job.is_some() {
+                    ui.add(egui::Spinner::new());
+                }
+            });
+            match &self.wh_res {
+                Some(Ok(text)) => {
+                    if ui.small_button(tr!("Copiar", "Copy")).clicked() {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                    egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, false]).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).small().monospace()).wrap());
+                    });
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e).color(p.danger));
+                }
+                None => {}
+            }
         });
     }
 
@@ -505,15 +579,53 @@ impl HackingState {
 
 // --- port scan worker ----------------------------------------------------------
 
-fn scan_ports(host: String) -> PortJob {
+fn scan_ports(host: String, ports: Vec<u16>) -> PortJob {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(run_scan(&host));
+        let _ = tx.send(run_scan(&host, &ports));
     });
     PortJob { rx }
 }
 
-fn run_scan(host: &str) -> Result<Vec<Port>, String> {
+/// The service usually behind a port, or "" when it is not a well-known one.
+fn service_of(port: u16) -> &'static str {
+    COMMON.iter().find(|(n, _)| *n == port).map_or("", |(_, s)| s)
+}
+
+/// Parse a port spec like "80", "80,443" or "3000-3010" into a capped, deduped list. None if invalid.
+fn parse_ports(spec: &str) -> Option<Vec<u16>> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for tok in spec.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        match tok.split_once('-') {
+            Some((a, b)) => {
+                let (a, b) = (a.trim().parse::<u16>().ok()?, b.trim().parse::<u16>().ok()?);
+                if a == 0 || a > b {
+                    return None;
+                }
+                out.extend(a..=b);
+            }
+            None => {
+                let p = tok.parse::<u16>().ok()?;
+                if p == 0 {
+                    return None;
+                }
+                out.push(p);
+            }
+        }
+        if out.len() > 2048 {
+            return None; // keep a connect-scan bounded
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    (!out.is_empty()).then_some(out)
+}
+
+fn run_scan(host: &str, ports: &[u16]) -> Result<Vec<Port>, String> {
     // resolve once (an IP resolves offline; a name hits DNS); port 0 just to form an address
     let ip = (host, 0u16)
         .to_socket_addrs()
@@ -523,12 +635,12 @@ fn run_scan(host: &str) -> Result<Vec<Port>, String> {
         .ip();
     let out = Mutex::new(Vec::new());
     std::thread::scope(|s| {
-        for chunk in COMMON.chunks(COMMON.len().div_ceil(THREADS)) {
+        for chunk in ports.chunks(ports.len().div_ceil(THREADS).max(1)) {
             let out = &out;
             s.spawn(move || {
-                for &(num, service) in chunk {
+                for &num in chunk {
                     if TcpStream::connect_timeout(&SocketAddr::new(ip, num), CONNECT_TIMEOUT).is_ok() {
-                        out.lock().unwrap().push(Port { num, service });
+                        out.lock().unwrap().push(Port { num, service: service_of(num) });
                     }
                 }
             });
@@ -550,6 +662,50 @@ fn resolve_host(host: &str) -> Result<Vec<String>, String> {
     ips.sort();
     ips.dedup();
     if ips.is_empty() { Err(trf!("sem endereço para {}", "no address for {}", host)) } else { Ok(ips) }
+}
+
+/// WHOIS for a domain: ask IANA which registry holds the TLD, then that registry for the record.
+fn whois(domain: &str) -> Result<String, String> {
+    let d = domain
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    if !d.contains('.') {
+        return Err(tr!("domínio inválido", "invalid domain").into());
+    }
+    let first = whois_query("whois.iana.org", &d)?;
+    if let Some(server) = refer_server(&first)
+        && let Ok(full) = whois_query(&server, &d)
+        && !full.trim().is_empty()
+    {
+        return Ok(full);
+    }
+    Ok(first)
+}
+
+fn whois_query(server: &str, query: &str) -> Result<String, String> {
+    let addr = (server, 43u16)
+        .to_socket_addrs()
+        .map_err(|_| trf!("servidor whois inválido: {}", "invalid whois server: {}", server))?
+        .next()
+        .ok_or_else(|| tr!("servidor whois não encontrado", "whois server not found").to_string())?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| trf!("whois: {e}", "whois: {e}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(8))).ok();
+    stream.write_all(format!("{query}\r\n").as_bytes()).map_err(|e| trf!("whois: {e}", "whois: {e}"))?;
+    let mut buf = String::new();
+    // whois servers close the connection after the record; cap it so a chatty one can't flood us
+    stream.take(131_072).read_to_string(&mut buf).map_err(|e| trf!("whois: {e}", "whois: {e}"))?;
+    Ok(buf)
+}
+
+/// The registry a WHOIS response refers us to, from its "refer:" line.
+fn refer_server(resp: &str) -> Option<String> {
+    resp.lines().find_map(|l| l.trim().strip_prefix("refer:").map(|s| s.trim().to_string())).filter(|s| !s.is_empty())
 }
 
 /// The OUI (first three bytes) from a typed MAC or prefix, as "AA:BB:CC". None if it is not hex.
@@ -790,6 +946,29 @@ mod tests {
         let weak = strength("aaaa").0;
         let strong = strength("aA1!aA1!aA1!aA1!").0;
         assert!(strong > weak);
+    }
+
+    #[test]
+    fn ports_spec_parsing() {
+        assert_eq!(parse_ports("80"), Some(vec![80]));
+        assert_eq!(parse_ports(" 80, 443 ,22"), Some(vec![22, 80, 443]));
+        assert_eq!(parse_ports("3000-3003"), Some(vec![3000, 3001, 3002, 3003]));
+        assert_eq!(parse_ports("22,22,80"), Some(vec![22, 80])); // deduped
+        assert_eq!(parse_ports(""), None);
+        assert_eq!(parse_ports("0"), None);
+        assert_eq!(parse_ports("10-5"), None); // backwards
+        assert_eq!(parse_ports("abc"), None);
+        assert_eq!(parse_ports("1-70000"), None); // out of u16 range
+        assert_eq!(parse_ports("1-5000"), None); // over the 2048 cap
+        assert_eq!(service_of(443), "HTTPS");
+        assert_eq!(service_of(12345), "");
+    }
+
+    #[test]
+    fn whois_referral() {
+        let resp = "domain:      COM\nrefer:        whois.verisign-grs.com\n\nwhois:        ...";
+        assert_eq!(refer_server(resp).as_deref(), Some("whois.verisign-grs.com"));
+        assert_eq!(refer_server("no referral here"), None);
     }
 
     #[test]

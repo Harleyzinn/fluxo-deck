@@ -8,7 +8,7 @@ use crate::weather::http_get;
 use chrono::NaiveDate;
 use eframe::egui::{self, RichText, Ui, vec2};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -237,6 +237,31 @@ fn fetch_user_name(id: u64) -> Option<String> {
     Some(u.display_name.filter(|s| !s.is_empty()).unwrap_or(u.name))
 }
 
+/// The account's headshot as an egui image: ask Roblox for the thumbnail URL, fetch it, decode it.
+fn fetch_avatar(id: u64) -> Option<egui::ColorImage> {
+    #[derive(Deserialize)]
+    struct Resp {
+        data: Vec<Thumb>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Thumb {
+        image_url: String,
+    }
+    let body = http_get(&format!(
+        "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={id}&size=150x150&format=Png&isCircular=false"
+    ))
+    .ok()?;
+    let url = serde_json::from_str::<Resp>(&body).ok()?.data.into_iter().next()?.image_url;
+    if url.is_empty() {
+        return None;
+    }
+    let bytes = crate::weather::http_bytes(&url).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()))
+}
+
 /// Rolimons' value table: asset id → its value, keeping only items that have one.
 fn parse_item_vals(json: &str) -> Result<HashMap<u64, u32>, String> {
     #[derive(Deserialize)]
@@ -366,6 +391,10 @@ pub struct RobloxState {
     acc_rx: Option<Receiver<Answer>>,
     acc_link: String,
     acc_msg: Option<String>,
+    // account avatar headshots: loaded textures by user id, and ids that failed (so we stop retrying)
+    avatars: HashMap<u64, egui::TextureHandle>,
+    avatar_failed: HashSet<u64>,
+    avatar_rx: Option<Receiver<(u64, Option<egui::ColorImage>)>>,
 }
 
 /// Local hour of the day with most players on average, once there is about a day of data.
@@ -398,6 +427,9 @@ impl RobloxState {
             acc_rx: None,
             acc_link: String::new(),
             acc_msg: None,
+            avatars: HashMap::new(),
+            avatar_failed: HashSet::new(),
+            avatar_rx: None,
             got: HashMap::new(),
             delta: HashMap::new(),
             got_at: None,
@@ -467,6 +499,37 @@ impl RobloxState {
         }
     }
 
+    /// Fetch one missing account headshot at a time, off-thread; the texture is built here on the UI thread.
+    fn pump_avatars(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.avatar_rx {
+            match rx.try_recv() {
+                Ok((id, Some(img))) => {
+                    let tex = ctx.load_texture(format!("rbx-avatar-{id}"), img, egui::TextureOptions::LINEAR);
+                    self.avatars.insert(id, tex);
+                    self.avatar_rx = None;
+                }
+                Ok((id, None)) => {
+                    self.avatar_failed.insert(id);
+                    self.avatar_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.avatar_rx = None,
+            }
+        }
+        if self.avatar_rx.is_none()
+            && let Some(&id) =
+                self.data.accounts.iter().find(|id| !self.avatars.contains_key(id) && !self.avatar_failed.contains(id))
+        {
+            let (tx, rx) = mpsc::channel();
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send((id, fetch_avatar(id)));
+                ctx2.request_repaint();
+            });
+            self.avatar_rx = Some(rx);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, every: Duration) {
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
@@ -479,6 +542,7 @@ impl RobloxState {
             }
         }
         self.pump_accounts(ctx);
+        self.pump_avatars(ctx);
         if self.data.games.is_empty() {
             return;
         }
@@ -738,6 +802,15 @@ impl RobloxState {
                         self.acc_msg = None;
                     }
                 }
+                if !self.data.accounts.is_empty()
+                    && ui.add_enabled(!busy, egui::Button::new(tr!("Atualizar todas", "Refresh all"))).clicked()
+                {
+                    for id in self.data.accounts.clone() {
+                        if !self.acc_queue.contains(&id) {
+                            self.acc_queue.push_back(id);
+                        }
+                    }
+                }
                 if busy {
                     ui.spinner();
                 }
@@ -789,6 +862,7 @@ impl RobloxState {
             for (i, id) in ids.iter().enumerate() {
                 let ui = &mut cols[i % n];
                 let acc = self.accounts.get(id);
+                let avatar = self.avatars.get(id);
                 theme::card(ui, p, |ui| {
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -800,6 +874,9 @@ impl RobloxState {
                             }
                             let title = acc.map_or_else(|| trf!("Conta {id}", "Account {id}"), |a| a.name.clone());
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                if let Some(tex) = avatar {
+                                    ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(28.0, 28.0)));
+                                }
                                 ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
                             });
                         });
