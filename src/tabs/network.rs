@@ -17,6 +17,9 @@ const AUTO_EVERY: Duration = Duration::from_secs(30);
 struct NetData {
     /// MAC → the name you gave the device, so it is recognised on the next scan.
     labels: HashMap<String, String>,
+    /// OUI (vendor prefix) → manufacturer, cached so each is looked up online only once.
+    #[serde(default)]
+    vendors: HashMap<String, String>,
     auto: bool,
 }
 
@@ -31,6 +34,7 @@ pub struct NetworkState {
     /// MACs seen in an earlier scan; anything outside it in a later scan is "new".
     known: HashSet<String>,
     fresh: HashSet<String>,
+    vendor_job: Option<std::sync::mpsc::Receiver<Vec<(String, String)>>>,
     data: NetData,
     path: PathBuf,
 }
@@ -93,9 +97,63 @@ impl NetworkState {
         }
     }
 
+    /// Look up the manufacturer of every device whose OUI we have not cached yet. One request a
+    /// second (the registry is rate-limited); only the vendor prefix is sent, never the full MAC.
+    fn lookup_vendors(&mut self, ctx: &egui::Context) {
+        if self.vendor_job.is_some() {
+            return;
+        }
+        let mut ouis: Vec<String> = self
+            .devices
+            .iter()
+            .filter_map(|d| d.mac.map(|m| net::oui(&m)))
+            .filter(|o| !self.data.vendors.contains_key(o))
+            .collect();
+        ouis.sort();
+        ouis.dedup();
+        if ouis.is_empty() {
+            self.msg =
+                Some((tr!("Fabricantes já estão atualizados.", "Vendors are already up to date.").into(), false));
+            return;
+        }
+        let ctx = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            for (i, o) in ouis.iter().enumerate() {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(1100)); // registry allows ~1 lookup/second
+                }
+                if let Ok(v) = net::mac_vendor(o) {
+                    out.push((o.clone(), v));
+                }
+            }
+            let _ = tx.send(out);
+            ctx.request_repaint();
+        });
+        self.vendor_job = Some(rx);
+    }
+
+    fn poll_vendors(&mut self) {
+        let Some(rx) = &self.vendor_job else { return };
+        match rx.try_recv() {
+            Ok(found) => {
+                self.data.vendors.extend(found);
+                self.vendor_job = None;
+                self.save();
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.vendor_job = None,
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, cx: &Cx) {
         let p = cx.pal;
         self.poll();
+        self.poll_vendors();
+        if self.vendor_job.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(400));
+        }
         if self.data.auto && self.job.is_none() && self.last.is_none_or(|t| t.elapsed() >= AUTO_EVERY) {
             self.start();
         }
@@ -127,9 +185,22 @@ impl NetworkState {
                 if ui.checkbox(&mut self.data.auto, tr!("Atualizar sozinho", "Auto refresh")).changed() {
                     self.save();
                 }
+                if self.scanned
+                    && ui
+                        .add_enabled(
+                            self.vendor_job.is_none() && !self.devices.is_empty(),
+                            egui::Button::new(tr!("Descobrir fabricantes", "Find vendors")),
+                        )
+                        .clicked()
+                {
+                    self.lookup_vendors(ui.ctx());
+                }
                 if self.job.is_some() {
                     ui.add(egui::Spinner::new());
                     theme::caption(ui, p, tr!("varrendo a rede…", "sweeping the network…"));
+                } else if self.vendor_job.is_some() {
+                    ui.add(egui::Spinner::new());
+                    theme::caption(ui, p, tr!("consultando fabricantes…", "looking up vendors…"));
                 } else if self.scanned {
                     theme::caption(ui, p, trf!("{} dispositivos", "{} devices", self.devices.len()));
                 }
@@ -148,6 +219,14 @@ impl NetworkState {
                 tr!(
                     "Para desconectar um aparelho, bloqueie-o na página do roteador (filtro de MAC / lista de bloqueio). Copie o MAC aqui e cole lá. É o único jeito seguro e dentro da lei — o Deck não derruba aparelhos dos outros pela força.",
                     "To disconnect a device, block it on the router's page (MAC filter / block list). Copy its MAC here and paste it there. That is the only safe and lawful way — the Deck will not force other people's devices off."
+                ),
+            );
+            theme::caption(
+                ui,
+                p,
+                tr!(
+                    "\"Descobrir fabricantes\" consulta um registro online (macvendors.com) enviando só o prefixo do MAC (o bloco do fabricante), nunca o endereço completo.",
+                    "\"Find vendors\" queries an online registry (macvendors.com), sending only the MAC prefix (the vendor block), never the full address."
                 ),
             );
         });
@@ -173,11 +252,15 @@ impl NetworkState {
         for d in &devices {
             let key = d.mac.map(|m| net::mac_str(&m));
             let is_new = key.as_ref().is_some_and(|k| self.fresh.contains(k));
+            let vendor = d.mac.map(|m| net::oui(&m)).and_then(|o| self.data.vendors.get(&o).cloned());
             theme::card(ui, p, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(d.ip.to_string()).strong().monospace());
                     if let Some(n) = &d.name {
                         ui.label(RichText::new(n).color(p.text));
+                    }
+                    if let Some(v) = &vendor {
+                        theme::caption(ui, p, format!("· {v}"));
                     }
                     if d.me {
                         theme::caption(ui, p, tr!("· este PC", "· this PC"));

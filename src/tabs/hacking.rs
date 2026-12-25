@@ -54,6 +54,7 @@ const COMMON: &[(u16, &str)] = &[
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sec {
     Ports,
+    Lookup,
     Pass,
     Toolkit,
 }
@@ -89,6 +90,12 @@ pub struct HackingState {
     pwned_job: Option<Receiver<Result<u64, String>>>,
     pwned: Option<Result<u64, String>>,
     text: String,
+    lk_host: String,
+    dns_job: Option<Receiver<Result<Vec<String>, String>>>,
+    dns_res: Option<Result<Vec<String>, String>>,
+    lk_mac: String,
+    mac_job: Option<Receiver<Result<String, String>>>,
+    mac_res: Option<Result<String, String>>,
 }
 
 impl HackingState {
@@ -109,6 +116,12 @@ impl HackingState {
             pwned_job: None,
             pwned: None,
             text: String::new(),
+            lk_host: String::new(),
+            dns_job: None,
+            dns_res: None,
+            lk_mac: String::new(),
+            mac_job: None,
+            mac_res: None,
         };
         (s, l.warning)
     }
@@ -124,6 +137,7 @@ impl HackingState {
         ui.horizontal(|ui| {
             for (s, name) in [
                 (Sec::Ports, tr!("Portas", "Ports")),
+                (Sec::Lookup, tr!("Consulta", "Lookup")),
                 (Sec::Pass, tr!("Senhas", "Passwords")),
                 (Sec::Toolkit, tr!("Caixa CTF", "CTF box")),
             ] {
@@ -133,6 +147,7 @@ impl HackingState {
         ui.add_space(6.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.sec {
             Sec::Ports => self.ports_ui(ui, &p),
+            Sec::Lookup => self.lookup_ui(ui, &p),
             Sec::Pass => self.pass_ui(ui, &p),
             Sec::Toolkit => self.toolkit_ui(ui, &p),
         });
@@ -239,6 +254,103 @@ impl HackingState {
             });
             ui.add_space(3.0);
         }
+    }
+
+    // --- Lookup (DNS + MAC vendor) ---------------------------------------------
+
+    fn lookup_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        if let Some(rx) = &self.dns_job
+            && let Ok(r) = rx.try_recv()
+        {
+            self.dns_res = Some(r);
+            self.dns_job = None;
+        }
+        if let Some(rx) = &self.mac_job
+            && let Ok(r) = rx.try_recv()
+        {
+            self.mac_res = Some(r);
+            self.mac_job = None;
+        }
+        if self.dns_job.is_some() || self.mac_job.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        theme::titled_card(ui, p, tr!("DNS — resolver host", "DNS — resolve host"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.lk_host)
+                        .hint_text(tr!("nome do site (ex: roblox.com)", "site name (e.g. roblox.com)"))
+                        .desired_width(220.0),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let ok = !self.lk_host.trim().is_empty() && self.dns_job.is_none();
+                if ui.add_enabled(ok, egui::Button::new(tr!("Resolver", "Resolve"))).clicked() || (enter && ok) {
+                    let host = self.lk_host.trim().to_string();
+                    self.dns_res = None;
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(resolve_host(&host));
+                        ctx.request_repaint();
+                    });
+                    self.dns_job = Some(rx);
+                }
+                if self.dns_job.is_some() {
+                    ui.add(egui::Spinner::new());
+                }
+            });
+            match &self.dns_res {
+                Some(Ok(ips)) => {
+                    for ip in ips {
+                        ui.label(RichText::new(ip).monospace());
+                    }
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e).color(p.danger));
+                }
+                None => {}
+            }
+        });
+        ui.add_space(6.0);
+        theme::titled_card(ui, p, tr!("Fabricante de um MAC", "Vendor of a MAC"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let r =
+                    ui.add(egui::TextEdit::singleline(&mut self.lk_mac).hint_text("AA:BB:CC:…").desired_width(220.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let ok = to_oui(&self.lk_mac).is_some() && self.mac_job.is_none();
+                if (ui.add_enabled(ok, egui::Button::new(tr!("Buscar", "Look up"))).clicked() || (enter && ok))
+                    && let Some(oui) = to_oui(&self.lk_mac)
+                {
+                    self.mac_res = None;
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::net::mac_vendor(&oui));
+                        ctx.request_repaint();
+                    });
+                    self.mac_job = Some(rx);
+                }
+                if self.mac_job.is_some() {
+                    ui.add(egui::Spinner::new());
+                }
+            });
+            match &self.mac_res {
+                Some(Ok(v)) => {
+                    ui.label(RichText::new(v).strong());
+                }
+                Some(Err(_)) => {
+                    ui.label(RichText::new(tr!("fabricante não encontrado", "vendor not found")).color(p.muted));
+                }
+                None => {}
+            }
+            theme::caption(
+                ui,
+                p,
+                tr!(
+                    "Consulta o registro macvendors.com só com o prefixo (os 3 primeiros bytes).",
+                    "Queries the macvendors.com registry with the prefix only (the first 3 bytes)."
+                ),
+            );
+        });
     }
 
     // --- Passwords -------------------------------------------------------------
@@ -425,6 +537,29 @@ fn run_scan(host: &str) -> Result<Vec<Port>, String> {
     let mut v = out.into_inner().unwrap();
     v.sort_by_key(|x| x.num);
     Ok(v)
+}
+
+// --- DNS / MAC lookup ----------------------------------------------------------
+
+fn resolve_host(host: &str) -> Result<Vec<String>, String> {
+    let mut ips: Vec<String> = (host, 0u16)
+        .to_socket_addrs()
+        .map_err(|_| trf!("não resolveu: {}", "could not resolve: {}", host))?
+        .map(|s| s.ip().to_string())
+        .collect();
+    ips.sort();
+    ips.dedup();
+    if ips.is_empty() { Err(trf!("sem endereço para {}", "no address for {}", host)) } else { Ok(ips) }
+}
+
+/// The OUI (first three bytes) from a typed MAC or prefix, as "AA:BB:CC". None if it is not hex.
+fn to_oui(s: &str) -> Option<String> {
+    let parts: Vec<&str> = s.split([':', '-', '.', ' ']).filter(|x| !x.is_empty()).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let b: Option<Vec<u8>> = parts[..3].iter().map(|h| u8::from_str_radix(h, 16).ok()).collect();
+    b.map(|b| format!("{:02X}:{:02X}:{:02X}", b[0], b[1], b[2]))
 }
 
 // --- password strength / leak check -------------------------------------------
@@ -655,6 +790,15 @@ mod tests {
         let weak = strength("aaaa").0;
         let strong = strength("aA1!aA1!aA1!aA1!").0;
         assert!(strong > weak);
+    }
+
+    #[test]
+    fn oui_from_mac() {
+        assert_eq!(to_oui("AA:9B:4A:7D:2C:61"), Some("AA:9B:4A".into()));
+        assert_eq!(to_oui("aa-9b-4a"), Some("AA:9B:4A".into()));
+        assert_eq!(to_oui("0:1a:2B"), Some("00:1A:2B".into()));
+        assert_eq!(to_oui("xy:zz:11"), None);
+        assert_eq!(to_oui("AA:BB"), None);
     }
 
     #[test]

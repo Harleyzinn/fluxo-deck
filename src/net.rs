@@ -46,6 +46,19 @@ pub fn mac_str(m: &[u8; 6]) -> String {
     m.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
+/// The vendor block (OUI) of a MAC: its first three bytes. This is all that is sent to look a
+/// manufacturer up — never the full address, which identifies the device.
+pub fn oui(m: &[u8; 6]) -> String {
+    format!("{:02X}:{:02X}:{:02X}", m[0], m[1], m[2])
+}
+
+/// Manufacturer for an OUI, from the public macvendors.com registry. Only the vendor prefix is sent.
+/// 404 (unknown) and 429 (too fast) come back as Err from `http_get`.
+pub fn mac_vendor(oui: &str) -> Result<String, String> {
+    let v = crate::weather::http_get(&format!("https://api.macvendors.com/{oui}"))?.trim().to_string();
+    if v.is_empty() { Err(tr!("sem fabricante", "no vendor").into()) } else { Ok(v) }
+}
+
 /// Starts a background scan: ping every host to populate the ARP cache, then read the cache for MACs.
 pub fn start() -> Job {
     let (tx, rx) = std::sync::mpsc::channel();

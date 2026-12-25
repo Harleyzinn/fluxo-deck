@@ -755,8 +755,35 @@ impl RobloxState {
             }
         });
         ui.add_space(6.0);
-        let (mut remove, mut refresh, mut open) = (None, None, None);
-        let ids = self.data.accounts.clone();
+        // portfolio total across the accounts that have loaded
+        let loaded: Vec<&Account> = self.data.accounts.iter().filter_map(|id| self.accounts.get(id)).collect();
+        if !loaded.is_empty() {
+            let (tv, trap, ti) =
+                loaded.iter().fold((0u64, 0u64, 0usize), |(v, r, i), a| (v + a.value, r + a.rap, i + a.items));
+            let count_n = loaded.len();
+            theme::titled_card(ui, p, tr!("Total do portfólio", "Portfolio total"), |ui| {
+                ui.label(theme::big(count(Some(tv)), 30.0, p.text));
+                theme::caption(ui, p, tr!("valor Rolimons somado, em Robux", "total Rolimons value, in Robux"));
+                ui.columns(3, |c| {
+                    for (ui, (name, val)) in c.iter_mut().zip([
+                        ("RAP".to_string(), count(Some(trap))),
+                        (tr!("Limitados", "Limiteds").to_string(), count(Some(ti as u64))),
+                        (tr!("Contas", "Accounts").to_string(), count(Some(count_n as u64))),
+                    ]) {
+                        theme::caption(ui, p, name);
+                        ui.label(val);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+        let (mut remove, mut refresh, mut open): (Option<u64>, Option<u64>, Option<u64>) = (None, None, None);
+        // show the richest first; accounts still loading fall to the end
+        let mut ids = self.data.accounts.clone();
+        ids.sort_by(|a, b| {
+            let val = |id: &u64| self.accounts.get(id).map(|x| x.value);
+            val(b).cmp(&val(a))
+        });
         let n = ((ui.available_width() / 300.0) as usize).clamp(1, 3);
         ui.columns(n, |cols| {
             for (i, id) in ids.iter().enumerate() {
@@ -769,7 +796,7 @@ impl RobloxState {
                                 .on_hover_text(tr!("Tirar da lista", "Remove from the list"))
                                 .clicked()
                             {
-                                remove = Some(i);
+                                remove = Some(*id);
                             }
                             let title = acc.map_or_else(|| trf!("Conta {id}", "Account {id}"), |a| a.name.clone());
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -809,8 +836,8 @@ impl RobloxState {
                 ui.add_space(4.0);
             }
         });
-        if let Some(i) = remove {
-            let id = self.data.accounts.remove(i);
+        if let Some(id) = remove {
+            self.data.accounts.retain(|x| *x != id);
             self.accounts.remove(&id);
             self.acc_queue.retain(|q| *q != id);
             self.save();
