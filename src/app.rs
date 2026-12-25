@@ -57,6 +57,8 @@ pub struct DeckApp {
     game: Option<String>,
     /// the user came back to the Deck; stays until that program leaves the front
     game_off: bool,
+    /// when the current game-mode session began, for the "playing for" readout
+    game_since: Option<Instant>,
     setup: tabs::setup::SetupState,
     /// when to turn the PC off, and whether the last-minute warning was given
     shutdown: Option<(Instant, bool)>,
@@ -211,6 +213,7 @@ impl DeckApp {
             goal: None,
             game: None,
             game_off: false,
+            game_since: None,
             setup: Default::default(),
             shutdown: None,
             command: Default::default(),
@@ -546,6 +549,9 @@ impl DeckApp {
             self.sampler.set_interval(ms);
             if now.is_some() {
                 self.command.open = false;
+                self.game_since = Some(Instant::now());
+            } else {
+                self.game_since = None;
             }
         }
         self.game = now;
@@ -554,6 +560,7 @@ impl DeckApp {
     fn leave_game(&mut self) {
         if self.game.take().is_some() {
             self.game_off = true;
+            self.game_since = None;
             self.sampler.set_interval(self.settings.refresh_ms);
         }
     }
@@ -686,27 +693,42 @@ impl DeckApp {
                 let text = format!("{name} {}", theme::fmt_clock(left.as_secs() + 1));
                 paint(size * 0.72, text, size * 0.13, theme::semibold(), pal.text);
             }
-            if let Some(name) = &self.game {
+            if let Some(name) = self.game.clone() {
                 let sys = &self.snap;
-                paint(-size * 0.8, name.clone(), size * 0.11, theme::semibold(), pal.muted);
-                for (x, what, v) in [(-0.55, "CPU", sys.cpu), (0.55, tr!("Memória", "Memory"), sys.mem_pct())] {
-                    let at = c + vec2(x * size, size * 0.98);
-                    let text = if sys.ready { format!("{what} {v:.0}%") } else { what.to_string() };
+                let hw = self.hw.latest();
+                paint(-size * 0.85, name, size * 0.11, theme::semibold(), pal.muted);
+                // CPU, GPU (when a reading exists) and RAM, each with a load bar
+                let mut tiles: Vec<(String, f32)> = vec![("CPU".into(), sys.cpu)];
+                if let Some(g) = &hw.gpu
+                    && let Some(u) = g.util
+                {
+                    let label = g.temp.map_or_else(|| "GPU".to_string(), |t| format!("GPU {t:.0}°"));
+                    tiles.push((label, u));
+                }
+                tiles.push(("RAM".into(), sys.mem_pct()));
+                let last = tiles.len().saturating_sub(1).max(1) as f32;
+                for (i, (what, v)) in tiles.iter().enumerate() {
+                    let frac = if tiles.len() == 1 { 0.0 } else { i as f32 / last * 2.0 - 1.0 };
+                    let at = c + vec2(frac * size * 0.8, size * 0.98);
+                    let text = if sys.ready { format!("{what} {v:.0}%") } else { what.clone() };
                     let font = egui::FontId::new(size * 0.13, theme::semibold());
-                    ui.painter().text(at, Align2::CENTER_CENTER, text, font, pal.gauge(v));
-                    let bar = egui::Rect::from_center_size(at + vec2(0.0, size * 0.12), vec2(size * 0.9, 6.0));
+                    ui.painter().text(at, Align2::CENTER_CENTER, text, font, pal.gauge(*v));
+                    let bar = egui::Rect::from_center_size(at + vec2(0.0, size * 0.12), vec2(size * 0.62, 6.0));
                     ui.painter().rect_filled(bar, 3, pal.card);
                     let full = vec2(bar.width() * (v / 100.0).clamp(0.0, 1.0), bar.height());
-                    ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, full), 3, pal.gauge(v));
+                    ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, full), 3, pal.gauge(*v));
                 }
+                // bottom line: time played, network throughput, and the hint to leave
+                let mut parts = Vec::new();
+                if let Some(since) = self.game_since {
+                    parts.push(trf!("jogando há {}", "playing for {}", theme::fmt_clock(since.elapsed().as_secs())));
+                }
+                if sys.ready {
+                    parts.push(format!("↓ {}  ↑ {}", theme::fmt_rate(sys.down), theme::fmt_rate(sys.up)));
+                }
+                parts.push(tr!("clique para voltar ao Deck", "click to return to the Deck").into());
                 let (at, font) = (rect.center_bottom() - vec2(0.0, 6.0), egui::FontId::proportional(12.5));
-                ui.painter().text(
-                    at,
-                    Align2::CENTER_BOTTOM,
-                    tr!("Modo jogo · clique para voltar ao Deck", "Game mode · click to return to the Deck"),
-                    font,
-                    pal.muted,
-                );
+                ui.painter().text(at, Align2::CENTER_BOTTOM, parts.join("  ·  "), font, pal.muted);
             }
             if click.clicked() {
                 self.clock = None;
@@ -908,7 +930,8 @@ impl DeckApp {
         } else if own_hw {
             2
         } else {
-            home
+            // keep the GPU readout alive for the game-mode HUD
+            home.max(u8::from(self.game.is_some()))
         });
         self.periph.set_notify(self.settings.notify_battery && self.game.is_none());
         self.periph.set_level(u8::from(!minimized && matches!(tab, Tab::Home | Tab::Peripherals)));
